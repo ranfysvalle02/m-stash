@@ -2,11 +2,31 @@
 // demo page that runs the whole sign-up → private-data loop against this app.
 
 import { useState } from "react"
-import { Check, Copy, Download, ExternalLink, Zap } from "lucide-react"
+import { Check, Copy, Download, ExternalLink, FileDown, Zap } from "lucide-react"
 import { Highlighted } from "../runner/highlight"
 import { useToast } from "./toastContext"
-import { demoPage, embedTag, embedUsage, moduleUsage } from "./embedSnippets"
+import { demoPage, embedTag, embedUsage, integrationDoc, moduleUsage } from "./embedSnippets"
 import "./embed.css"
+
+function downloadFile(filename: string, contents: string, type: string) {
+  const blob = new Blob([contents], { type })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement("a")
+  anchor.href = url
+  anchor.download = filename
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  URL.revokeObjectURL(url)
+}
+
+function useIntegrationDownload(base: string, pk: string, appName: string) {
+  const toast = useToast()
+  return () => {
+    downloadFile("integration.md", integrationDoc(base, pk, appName), "text/markdown;charset=utf-8")
+    toast.success("integration.md downloaded — paste it into your AI assistant")
+  }
+}
 
 function useCopy() {
   const toast = useToast()
@@ -25,8 +45,10 @@ function useCopy() {
 }
 
 // ScriptTagCopy is the one-liner, always one click from the clipboard.
-export function ScriptTagCopy({ base, pk }: { base: string; pk: string }) {
+// With an appName it also offers integration.md, the same setup as an LLM brief.
+export function ScriptTagCopy({ base, pk, appName }: { base: string; pk: string; appName?: string }) {
   const { copied, copy } = useCopy()
+  const downloadIntegration = useIntegrationDownload(base, pk, appName ?? "")
   const tag = embedTag(base, pk)
   return (
     <div className="embed-tag">
@@ -40,6 +62,16 @@ export function ScriptTagCopy({ base, pk }: { base: string; pk: string }) {
       >
         {copied ? <Check aria-hidden="true" size={15} /> : <Copy aria-hidden="true" size={15} />}
       </button>
+      {appName !== undefined && (
+        <button
+          type="button"
+          className="button secondary small-button"
+          title="Download integration.md to paste into your AI assistant"
+          onClick={downloadIntegration}
+        >
+          <FileDown aria-hidden="true" size={15} /> integration.md
+        </button>
+      )}
     </div>
   )
 }
@@ -59,17 +91,10 @@ export function EmbedQuickstart({
   const { copied, copy } = useCopy()
   const [tab, setTab] = useState<"html" | "module">("html")
   const code = tab === "html" ? embedUsage(base, pk) : moduleUsage(base, pk)
+  const downloadIntegration = useIntegrationDownload(base, pk, appName)
 
   function downloadDemo() {
-    const blob = new Blob([demoPage(base, pk, appName)], { type: "text/html;charset=utf-8" })
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement("a")
-    anchor.href = url
-    anchor.download = "m-stash-demo.html"
-    document.body.appendChild(anchor)
-    anchor.click()
-    anchor.remove()
-    URL.revokeObjectURL(url)
+    downloadFile("m-stash-demo.html", demoPage(base, pk, appName), "text/html;charset=utf-8")
     toast.success("m-stash-demo.html downloaded")
   }
 
@@ -106,6 +131,9 @@ export function EmbedQuickstart({
       <div className="embed-actions">
         <button type="button" className="button primary small-button" onClick={downloadDemo}>
           <Download aria-hidden="true" size={15} /> Download demo.html
+        </button>
+        <button type="button" className="button secondary small-button" onClick={downloadIntegration}>
+          <FileDown aria-hidden="true" size={15} /> Download integration.md
         </button>
         <button type="button" className="button secondary small-button" onClick={openInCodePen}>
           <ExternalLink aria-hidden="true" size={15} /> Open in CodePen

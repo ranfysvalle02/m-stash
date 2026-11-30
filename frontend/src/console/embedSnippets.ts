@@ -38,6 +38,63 @@ export function moduleUsage(base: string, pk: string): string {
   ].join("\n")
 }
 
+// integrationDoc is a self-contained markdown brief for the script-tag path,
+// meant to be pasted into an LLM or committed next to the page that uses it.
+export function integrationDoc(base: string, pk: string, appName: string): string {
+  const api = trimOrigin(base)
+  const name = appName.trim() || "My app"
+  return [
+    `# ${name} — m-stash integration`,
+    ``,
+    `Paste this file into your AI assistant (or save it in your repo) and ask it to build features.`,
+    `m-stash is the whole backend: sign-up, login, and ownership-scoped records. There is no database or security rules to write.`,
+    ``,
+    `## Connection`,
+    ``,
+    `- API base: \`${api}\``,
+    `- Publishable key (safe in browser code): \`${pk}\``,
+    `- TypeScript types: ${api}/mstash.d.ts`,
+    ``,
+    `## Add to any HTML page`,
+    ``,
+    "```html",
+    embedTag(api, pk, { persist: true }),
+    "```",
+    ``,
+    `This exposes \`window.mStash\` and keeps the login for this browser tab. With a bundler or Node 18+:`,
+    ``,
+    "```js",
+    moduleUsage(api, pk),
+    "```",
+    ``,
+    `## Client API`,
+    ``,
+    `- \`mStash.signup({ email, password, username })\` → \`{ token, user, namespace }\`. Password 12+ characters; username 3–32 lowercase letters or digits with single - or _ separators.`,
+    `- \`mStash.login({ email, password })\`, \`mStash.logout()\`, \`mStash.token\` (\`null\` when signed out).`,
+    `- \`mStash.me.list(type, { limit, cursor })\`, \`.get(type, slug)\`, \`.create(type, { slug, title, visibility, data })\`, \`.update(type, slug, record)\`, \`.increment(type, slug, field, by)\`, \`.remove(type, slug)\` — the signed-in user's own records.`,
+    `- \`mStash.shared.*\` — the same methods for app-wide records. Any signed-in user reads; only the app owner writes.`,
+    `- \`mStash.public.list(type)\`, \`.get(type, slug)\`, \`.user(username, type, slug?)\` — anonymous reads, no login.`,
+    `- Failures throw \`MStashError\` with \`.status\` and \`.body.error\`. On 401, call \`mStash.logout()\` and show the login form.`,
+    ``,
+    `## A record`,
+    ``,
+    "```json",
+    `{ "slug": "unique-per-type", "title": "Human title", "visibility": "private", "data": { "anyField": "value" } }`,
+    "```",
+    ``,
+    `\`visibility\` is \`private\` (owner only, default), \`authenticated\` (any signed-in user; shared records only), or \`public\` (anyone).`,
+    ``,
+    `## Rules (do not break)`,
+    ``,
+    `- Use the client above instead of hand-written fetch. If you must call the API directly, send \`X-M-Stash-App: ${pk}\`, \`Authorization: Bearer <token>\`, and \`credentials: "omit"\`.`,
+    `- NEVER put a secret key (\`sk_...\`) in browser code. It is server-only.`,
+    `- The server scopes every record to the token's user. Don't add client-side owner checks or work around a 401/403.`,
+    `- Use \`increment\` for counters; never read-modify-write.`,
+    `- The page's origin must be in the app's **Allowed browser origins** (m-stash console), or requests fail with 403 "Origin … is not allowed".`,
+    ``,
+  ].join("\n")
+}
+
 export function demoPage(base: string, pk: string, appName: string): string {
   const name = escapeHTML(appName.trim() || "My app")
   return `<!doctype html>

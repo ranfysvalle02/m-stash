@@ -5630,7 +5630,7 @@ function ConsoleAppRow({
           )}
           <div className="console-embed-line">
             <span>Add to any HTML page</span>
-            <ScriptTagCopy base={window.location.origin} pk={app.publishableKey} />
+            <ScriptTagCopy base={window.location.origin} pk={app.publishableKey} appName={app.displayName} />
           </div>
         </div>
         <div className="console-key">
