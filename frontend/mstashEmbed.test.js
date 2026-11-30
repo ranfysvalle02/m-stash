@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
+import { createClient } from "../vibe_starter/mstash.js";
 
 const client = readFileSync(new URL("../vibe_starter/mstash.js", import.meta.url), "utf8");
 const wrapper = readFileSync(new URL("../vibe_starter/mstash-embed.js", import.meta.url), "utf8");
@@ -112,5 +113,56 @@ describe("standalone browser client", () => {
       body: { code: "network_error" },
       message: expect.stringContaining("http://localhost:5173"),
     });
+  });
+
+  it("notifies subscribe() listeners only when the token changes and unsubscribes cleanly", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce({ ok: true, text: async () => JSON.stringify({ token: "tok-1" }) })
+      .mockResolvedValueOnce({ ok: true, text: async () => JSON.stringify({ token: "tok-2" }) });
+    const { mStash } = loadEmbed({ appKey: "pk_app" }, fetch);
+    const seen = [];
+    const unsubscribe = mStash.subscribe((next) => seen.push(next));
+
+    await mStash.signup({ email: "a@example.com", password: "long-password", username: "user" });
+    mStash.setToken("tok-1"); // no-op: same token
+    await mStash.login({ email: "a@example.com", password: "long-password" });
+    mStash.logout();
+    mStash.logout(); // no-op: already signed out
+    unsubscribe();
+    mStash.setToken("tok-3");
+
+    expect(seen).toEqual(["tok-1", "tok-2", null]);
+  });
+
+  it("supports persist and subscribe on createClient directly and stays SSR-safe without storage", async () => {
+    const originalWindow = globalThis.window;
+    const storage = memoryStorage();
+    const fetch = vi.fn().mockResolvedValue({ ok: true, text: async () => JSON.stringify({ token: "tok-ssr" }) });
+
+    // SSR: no window / storage present.
+    globalThis.window = undefined;
+    try {
+      const ssrClient = createClient({ api: "https://api.example", app: "pk_app", persist: "session", fetch });
+      expect(ssrClient.token).toBeNull();
+      await ssrClient.login({ email: "a@example.com", password: "long-password" });
+      expect(ssrClient.token).toBe("tok-ssr");
+    } finally {
+      globalThis.window = originalWindow;
+    }
+
+    // Browser storage via createClient directly, never persisting sk_ secret keys.
+    globalThis.window = { localStorage: storage };
+    try {
+      const first = createClient({ api: "https://api.example", app: "pk_app", persist: "local", fetch });
+      first.setToken("sk_server_only");
+      expect(storage.getItem("m-stash:token:pk_app")).toBeNull();
+      first.setToken("tok-persisted");
+      expect(storage.getItem("m-stash:token:pk_app")).toBe("tok-persisted");
+
+      const second = createClient({ api: "https://api.example", app: "pk_app", persist: "local", fetch });
+      expect(second.token).toBe("tok-persisted");
+    } finally {
+      globalThis.window = originalWindow;
+    }
   });
 });

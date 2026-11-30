@@ -22,10 +22,55 @@ class MStashError extends Error {
   }
 }
 
-function createClient({ api, app, token = null, fetch: fetchImpl = globalThis.fetch } = {}) {
+function tokenStore(persist) {
+  try {
+    const win = globalThis.window;
+    if (persist === "session") return (win && win.sessionStorage) || globalThis.sessionStorage || null;
+    if (persist === "local") return (win && win.localStorage) || globalThis.localStorage || null;
+  } catch {
+    // Storage access throws in some privacy modes, sandboxed iframes, and SSR.
+  }
+  return null;
+}
+
+function createClient({ api, app, token = null, persist = null, fetch: fetchImpl = globalThis.fetch } = {}) {
   if (!api || !app) throw new Error("createClient needs { api, app }");
   const base = String(api).replace(/\/+$/, "");
-  let bearer = token;
+  const store = tokenStore(persist);
+  const storageKey = `m-stash:token:${app}`;
+  let saved = null;
+  if (!token && store) {
+    try {
+      saved = store.getItem(storageKey);
+    } catch {
+      saved = null;
+    }
+  }
+  let bearer = token || saved || null;
+  const listeners = new Set();
+
+  function remember() {
+    if (!store) return;
+    try {
+      // Never write a server secret key (sk_...) into browser storage.
+      if (bearer && !String(bearer).startsWith("sk_")) store.setItem(storageKey, bearer);
+      else store.removeItem(storageKey);
+    } catch {
+      // Persistence is best-effort.
+    }
+  }
+
+  function setBearer(next) {
+    const normalized = next || null;
+    const changed = normalized !== bearer;
+    bearer = normalized;
+    remember();
+    if (changed) {
+      for (const listener of [...listeners]) {
+        listener(bearer);
+      }
+    }
+  }
 
   async function call(method, path, body, query) {
     const headers = { "X-M-Stash-App": app };
@@ -89,20 +134,29 @@ function createClient({ api, app, token = null, fetch: fetchImpl = globalThis.fe
       return bearer;
     },
     setToken(next) {
-      bearer = next || null;
+      setBearer(next);
+    },
+    subscribe(listener) {
+      if (typeof listener !== "function") {
+        throw new TypeError("subscribe expects a function");
+      }
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
     },
     async signup({ email, password, username }) {
       const result = await call("POST", "/v1/auth/signup", { email, password, username });
-      bearer = result.token;
+      setBearer(result.token);
       return result;
     },
     async login({ email, password }) {
       const result = await call("POST", "/v1/auth/login", { email, password });
-      bearer = result.token;
+      setBearer(result.token);
       return result;
     },
     logout() {
-      bearer = null;
+      setBearer(null);
     },
     // The signed-in user's own records (private unless saved as public).
     me: resources("/v1/me/resources"),

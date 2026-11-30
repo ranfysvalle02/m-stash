@@ -76,6 +76,17 @@ Configure the **page's** origin in the app's allowed origins (or the deployment 
 
 The earlier method names remain as aliases: `savePersonal` (`me.create`), `updatePersonal` (`me.update`, a full PUT), `getPersonal` (`me.get`), `getShared` (`shared.get`), and `getPublicShared` (`public.get`). Shared writes need an admin session or a trusted backend with the secret key. Additional clients use `new window.MStashClient({ apiUrl, appKey, token, persist })`; a supplied token must be a user bearer token.
 
+### TypeScript, React, and Vue
+
+The same client works in TypeScript, React, and Vue without a separate package:
+
+1. Put the `<script src="https://m-stash.com/mstash-embed.js" data-app-key="pk_…" data-persist="session"></script>` tag in `index.html` (or copy `/mstash.js` next to your source and call `createClient({ api, app, persist: "session" })`).
+2. Save `/mstash.d.ts` into `src/` so `window.mStash` and `import type { Resource, ResourcePreview } from "./mstash"` are typed end-to-end.
+3. Subscribe to auth changes with `mStash.subscribe(listener)`, which returns an unsubscribe function:
+   - **React 18+:** `useSyncExternalStore((cb) => stash ? stash.subscribe(cb) : () => {}, () => stash?.token ?? null, () => null)`
+   - **Vue 3:** `if (stash) onUnmounted(stash.subscribe((next) => { token.value = next; }))`
+   - **SSR (Next.js / Nuxt):** guard `typeof window !== "undefined"` before reading `window.mStash`, or initialize `createClient({ api, app, persist: "session" })`.
+
 ## Verify a token on your backend
 
 ```sh

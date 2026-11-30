@@ -5,7 +5,7 @@ import { useState } from "react"
 import { Check, Copy, Download, ExternalLink, FileDown, Zap } from "lucide-react"
 import { Highlighted } from "../runner/highlight"
 import { useToast } from "./toastContext"
-import { demoPage, embedTag, embedUsage, integrationDoc, moduleUsage } from "./embedSnippets"
+import { demoPage, embedTag, embedUsage, integrationDoc, moduleUsage, reactUsage, typescriptUsage, vueUsage } from "./embedSnippets"
 import "./embed.css"
 
 function downloadFile(filename: string, contents: string, type: string) {
@@ -76,6 +76,16 @@ export function ScriptTagCopy({ base, pk, appName }: { base: string; pk: string;
   )
 }
 
+type SnippetTab = "html" | "ts" | "react" | "vue" | "module"
+
+const SNIPPET_TABS: { id: SnippetTab; label: string; copyLabel: string }[] = [
+  { id: "html", label: "Plain HTML", copyLabel: "HTML usage" },
+  { id: "ts", label: "TypeScript", copyLabel: "TypeScript usage" },
+  { id: "react", label: "React", copyLabel: "React usage" },
+  { id: "vue", label: "Vue", copyLabel: "Vue usage" },
+  { id: "module", label: "ES module / Node", copyLabel: "Module usage" },
+]
+
 export function EmbedQuickstart({
   base,
   pk,
@@ -89,8 +99,18 @@ export function EmbedQuickstart({
 }) {
   const toast = useToast()
   const { copied, copy } = useCopy()
-  const [tab, setTab] = useState<"html" | "module">("html")
-  const code = tab === "html" ? embedUsage(base, pk) : moduleUsage(base, pk)
+  const [tab, setTab] = useState<SnippetTab>("html")
+  const activeTab = SNIPPET_TABS.find((item) => item.id === tab) ?? SNIPPET_TABS[0]
+  const code =
+    tab === "html"
+      ? embedUsage(base, pk)
+      : tab === "ts"
+        ? typescriptUsage(base, pk)
+        : tab === "react"
+          ? reactUsage(base, pk)
+          : tab === "vue"
+            ? vueUsage(base, pk)
+            : moduleUsage(base, pk)
   const downloadIntegration = useIntegrationDownload(base, pk, appName)
 
   function downloadDemo() {
@@ -146,20 +166,26 @@ export function EmbedQuickstart({
       <div className="embed-code">
         <div className="embed-code-head">
           <div className="embed-tabs" role="tablist">
-            <button type="button" role="tab" aria-selected={tab === "html"} className={tab === "html" ? "active" : ""} onClick={() => setTab("html")}>
-              Plain HTML
-            </button>
-            <button type="button" role="tab" aria-selected={tab === "module"} className={tab === "module" ? "active" : ""} onClick={() => setTab("module")}>
-              ES module / Node
-            </button>
+            {SNIPPET_TABS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.id}
+                className={tab === item.id ? "active" : ""}
+                onClick={() => setTab(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
           </div>
           <button
             type="button"
             className="icon-button"
-            aria-label={tab === "html" ? "Copy HTML usage" : "Copy module usage"}
-            onClick={() => void copy(tab === "html" ? "HTML usage" : "Module usage", code)}
+            aria-label={`Copy ${activeTab.copyLabel}`}
+            onClick={() => void copy(activeTab.copyLabel, code)}
           >
-            {copied === "HTML usage" || copied === "Module usage" ? <Check aria-hidden="true" size={15} /> : <Copy aria-hidden="true" size={15} />}
+            {copied === activeTab.copyLabel ? <Check aria-hidden="true" size={15} /> : <Copy aria-hidden="true" size={15} />}
           </button>
         </div>
         <pre className="embed-pre">

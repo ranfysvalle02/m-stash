@@ -58,7 +58,8 @@ Errors are `MStashError`s with a readable `message`, an HTTP `status`, and the p
 
 ## Next
 
-- Bundler, TypeScript, or Node: `import { createClient } from "https://m-stash.com/mstash.js"`, with types at `/mstash.d.ts`. See [the README](README.md#api-surface).
+- TypeScript, React, or Vue: keep the same `<script>` tag in `index.html`, save `/mstash.d.ts` in `src/` for types, and wire auth state with `mStash.subscribe(listener)` (`useSyncExternalStore` in React, `ref` + `onUnmounted` in Vue). See [integration.md](integration.md#typescript-react-and-vue).
+- Bundler, TypeScript, or Node: `import { createClient } from "https://m-stash.com/mstash.js"`, with `persist: "session"` and types at `/mstash.d.ts`. See [the README](README.md#api-surface).
 - `visibility`: `private` (owner only), `authenticated` (any signed-in user, shared records only), or `public` (anyone, served at `/{username}/{type}/{slug}`).
 - Public data (`mStash.public.list(type)`), shared app config, and atomic counters (`mStash.me.increment(type, slug, "likes")`): [integration.md](integration.md).
 - Raw HTTP shapes, a backend with the secret key, and token verification: [integration.md](integration.md).

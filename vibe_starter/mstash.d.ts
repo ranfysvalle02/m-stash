@@ -185,6 +185,11 @@ export interface MStashClient {
   /** The current bearer token, or `null` when signed out. */
   readonly token: string | null;
   setToken(next: string | null | undefined): void;
+  /**
+   * Calls `listener` whenever `token` changes (`signup`, `login`, `logout`, `setToken`).
+   * Returns an unsubscribe function, matching React's `useSyncExternalStore` and Vue lifecycle cleanup.
+   */
+  subscribe(listener: (token: string | null) => void): () => void;
   /** Creates the account and keeps its token on this client. */
   signup(input: SignupInput): Promise<SignupResult>;
   /** Signs in and keeps the token on this client. */
@@ -209,6 +214,8 @@ export interface ClientOptions {
   app: string;
   /** A bearer token to start with. On a server this may be the secret key (`sk_…`); never ship that to a browser. */
   token?: string | null;
+  /** Keep user tokens across reloads in `sessionStorage` or `localStorage`. Off by default; SSR-safe. */
+  persist?: "session" | "local" | null;
   /** Custom fetch, such as for tests or older runtimes. Defaults to `globalThis.fetch`. */
   fetch?: typeof fetch;
 }

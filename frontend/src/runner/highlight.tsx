@@ -55,6 +55,7 @@ const curlSpec: LangSpec = {
 const fetchSpec: LangSpec = {
   comment: "//",
   keywords: new Set([
+    "import", "from", "type", "interface",
     "const", "let", "await", "async", "return", "new", "function",
     "export", "try", "catch", "throw", "if", "else", "for", "of", "true", "false", "null",
   ]),
