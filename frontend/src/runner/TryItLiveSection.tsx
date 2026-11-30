@@ -3,13 +3,14 @@
 // landing page and the builder guide are always exactly one click away from
 // watching five real, MongoDB-backed HTTP calls succeed. When TRY_SANDBOX is off
 // it falls back to running the loop against a publishable key the visitor pastes
-// from their console.
+// from their console. Either way, a key unlocks the copy-paste <script> embed.
 
 import { useEffect, useState } from "react"
 import { Link } from "react-router-dom"
-import { ArrowUpRight, Sparkles } from "lucide-react"
+import { ArrowUpRight, Code2, LoaderCircle, Sparkles } from "lucide-react"
 import { APIError, api, normalizeSameOriginUrl } from "../api"
 import type { ServiceCapabilities, TrySandboxResult } from "../api"
+import { EmbedQuickstart } from "../console/EmbedQuickstart"
 import { ApiLoopRunner } from "./ApiLoopRunner"
 import { saveClaimToken } from "./claimStorage"
 
@@ -18,6 +19,8 @@ export function TryItLiveSection() {
   const [sandbox, setSandbox] = useState<TrySandboxResult | null>(null)
   const [pastedKey, setPastedKey] = useState("")
   const [manualKey, setManualKey] = useState("")
+  const [embedBusy, setEmbedBusy] = useState(false)
+  const [embedError, setEmbedError] = useState("")
 
   useEffect(() => {
     let active = true
@@ -53,6 +56,24 @@ export function TryItLiveSection() {
     }
   }
 
+  async function startEmbed() {
+    setEmbedBusy(true)
+    setEmbedError("")
+    try {
+      await ensureSandbox()
+    } catch (error) {
+      setEmbedError(error instanceof Error ? error.message : "Could not start a sandbox right now.")
+    } finally {
+      setEmbedBusy(false)
+    }
+  }
+
+  const keepLink = sandbox ? (
+    <Link className="button primary" to={`/console?claim=${encodeURIComponent(sandbox.publishableKey)}`}>
+      Keep this app <ArrowUpRight aria-hidden="true" size={16} />
+    </Link>
+  ) : undefined
+
   return (
     <section className="guide-section try-live-section" id="try-live">
       <div className="guide-section-heading">
@@ -68,19 +89,37 @@ export function TryItLiveSection() {
       </div>
 
       {capabilities?.trySandbox ? (
-        <ApiLoopRunner
-          mode="sandbox"
-          appName="your sandbox"
-          onEnsureSandbox={ensureSandbox}
-          expiresAt={sandbox?.expiresAt}
-          onKeep={
-            sandbox ? (
-              <Link className="button primary" to={`/console?claim=${encodeURIComponent(sandbox.publishableKey)}`}>
-                Keep this app <ArrowUpRight aria-hidden="true" size={16} />
-              </Link>
-            ) : undefined
-          }
-        />
+        <>
+          <ApiLoopRunner
+            mode="sandbox"
+            appName="your sandbox"
+            onEnsureSandbox={ensureSandbox}
+            expiresAt={sandbox?.expiresAt}
+            onKeep={keepLink}
+          />
+          {sandbox ? (
+            <>
+              <EmbedQuickstart
+                base={normalizeSameOriginUrl(sandbox.apiBase || window.location.origin)}
+                pk={sandbox.publishableKey}
+                appName="My demo"
+                originNote="This sandbox accepts any origin and expires soon. Keep the app to make it permanent; the same tag keeps working."
+              />
+              <div className="runner-keep">{keepLink}</div>
+            </>
+          ) : (
+            <div className="try-live-embed-cta">
+              <p>
+                <strong>Rather paste than watch?</strong> Get a sandbox key and a one-line{" "}
+                <code>&lt;script&gt;</code> tag for any HTML page.
+              </p>
+              <button type="button" className="button secondary" onClick={() => void startEmbed()} disabled={embedBusy}>
+                {embedBusy ? <LoaderCircle aria-hidden="true" className="spin" size={15} /> : <Code2 aria-hidden="true" size={15} />} Get the script tag
+              </button>
+              {embedError ? <p className="form-error" role="alert">{embedError}</p> : null}
+            </div>
+          )}
+        </>
       ) : capabilities ? (
         <div className="try-live-fallback">
           <p>
@@ -94,7 +133,17 @@ export function TryItLiveSection() {
               Load runner
             </button>
           </div>
-          {manualKey ? <ApiLoopRunner base={window.location.origin} pk={manualKey} mode="app" appName="your app" /> : null}
+          {manualKey ? (
+            <>
+              <ApiLoopRunner base={window.location.origin} pk={manualKey} mode="app" appName="your app" />
+              <EmbedQuickstart
+                base={window.location.origin}
+                pk={manualKey}
+                appName="My demo"
+                originNote="Pages must run on one of the app's allowed browser origins. Add them in the console."
+              />
+            </>
+          ) : null}
         </div>
       ) : (
         <p className="quiet">Checking availability…</p>

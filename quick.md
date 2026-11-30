@@ -1,85 +1,66 @@
 # Build a new app on m-stash
 
-Zero to auth + per-user data in ~5 minutes. No database wiring, no security rules.
+Sign-up, login, and private per-user data in one HTML file. No database, no security rules, no build step.
 
-> Already deployed m-stash? Skip to step 2. Need to deploy it first? See [quickstart.md](quickstart.md).
+> Running your own deployment? See [quickstart.md](quickstart.md) to deploy it first.
 
-## 1. Point at a deployment
+## 1. Get a publishable key
 
-```sh
-export API_URL='https://m-stash.com'   # or your own deployment
+A publishable key (`pk_…`) names your app and is safe in browser code. Get one from any of these:
+
+- **Console:** open `/console` on your deployment. Every app card has an **Add to any HTML page** line with the tag ready to copy, and **Test and connect → Drop-in script** has a downloadable demo page.
+- **Vibe lab:** describe an app on the home page. The result's **Copy-paste it** list starts with the script tag, filled in with a live sandbox key.
+- **Terminal**, on deployments with the try-it sandbox enabled. You get a throwaway app that accepts any origin:
+
+  ```sh
+  curl -X POST https://m-stash.com/v1/try   # → { "publishableKey": "pk_…", "expiresAt": "…" }
+  ```
+
+## 2. Add one script tag
+
+```html
+<script src="https://m-stash.com/mstash-embed.js" data-app-key="pk_…" data-persist="session"></script>
 ```
 
-## 2. Create your app
+That gives the page `window.mStash`, the full zero-dependency client. `data-persist="session"` keeps the user signed in across reloads. Leave it out to keep the token in memory only.
 
-One deployment hosts many apps. Mint one with the platform token — you get back a public key (safe in the browser) and a one-time secret (backend only).
+## 3. Sign a user up and save data that belongs to them
 
-```sh
-curl -X POST "$API_URL/v1/apps" \
-  -H "Authorization: Bearer $PLATFORM_TOKEN" \
-  -H 'Content-Type: application/json' \
-  -d '{"slug":"my-app","displayName":"My App","adminEmail":"you@example.com","adminPassword":"a-long-unique-password"}'
-```
+```html
+<script type="module">
+  await mStash.signup({ email: "ada@example.com", password: "a-long-unique-password", username: "ada" });
 
-```sh
-export APP_KEY='pk_...'   # from the response — ships in your frontend
-```
-
-Every call below carries `X-M-Stash-App: $APP_KEY`.
-
-## 3. Sign a user up
-
-Your users sign up in *your* app. No m-stash account required.
-
-```js
-const res = await fetch(`${API_URL}/v1/auth/signup`, {
-  method: "POST",
-  headers: { "X-M-Stash-App": APP_KEY, "Content-Type": "application/json" },
-  credentials: "include",
-  body: JSON.stringify({
-    email: "player@example.com",
-    password: "a-long-unique-password",
-    username: "player-one",
-  }),
-});
-const { token } = await res.json();
-```
-
-Browser signup also sets an HttpOnly session cookie. Keep `token` for native/server clients.
-
-## 4. Store data that belongs to them
-
-The server derives the owner from the session — the browser never picks an owner or sees the database.
-
-```js
-await fetch(`${API_URL}/v1/me/resources/save`, {
-  method: "POST",
-  headers: { "X-M-Stash-App": APP_KEY, "Content-Type": "application/json" },
-  credentials: "include",
-  body: JSON.stringify({
-    slug: "current",
-    title: "Save slot",
-    data: { level: 7, coins: 120 },
+  await mStash.me.create("notes", {
+    slug: "first",
+    title: "Hello",
     visibility: "private",
-  }),
-});
+    data: { mood: "great" },
+  });
+
+  const { data } = await mStash.me.list("notes"); // only Ada's notes, enforced by the server
+</script>
 ```
 
-## 5. Read it back
+Your users sign up in *your* app; they never need an m-stash account. The server derives the owner from the token, so the browser never picks an owner or sees the database.
 
-```js
-const save = await fetch(`${API_URL}/v1/me/resources/save/current`, {
-  headers: { "X-M-Stash-App": APP_KEY },
-  credentials: "include",
-}).then((r) => r.json());
-```
+That's the whole move.
 
-That's the whole move: the server owns the data, your app just asks.
+## If it fails
 
----
+Errors are `MStashError`s with a readable `message`, an HTTP `status`, and the parsed `body`.
 
-- `visibility`: `private` (owner only) · `authenticated` (any signed-in user) · `public` (anyone, served at `/{username}/{type}/{slug}`)
-- Shared app config, flags, catalogs, leaderboards → [quickstart.md](quickstart.md#5-store-shared-application-data)
-- Full API shapes & rules → [integration.md](integration.md)
+| You see | Fix |
+| --- | --- |
+| `[m-stash] … publishable app key` in the console | Add `data-app-key="pk_…"` to the script tag. |
+| `Origin … is not allowed for this application` | Add the page's exact origin, including port, under **Allowed browser origins** in the console. |
+| `status: 0`, `Could not reach m-stash` | Check the deployment URL in `src`; the request never got a response. |
+| `401` after a reload | The token expired. Call `mStash.login(...)` again. |
+
+## Next
+
+- Bundler, TypeScript, or Node: `import { createClient } from "https://m-stash.com/mstash.js"`, with types at `/mstash.d.ts`. See [the README](README.md#api-surface).
+- `visibility`: `private` (owner only), `authenticated` (any signed-in user, shared records only), or `public` (anyone, served at `/{username}/{type}/{slug}`).
+- Public data (`mStash.public.list(type)`), shared app config, and atomic counters (`mStash.me.increment(type, slug, "likes")`): [integration.md](integration.md).
+- Raw HTTP shapes, a backend with the secret key, and token verification: [integration.md](integration.md).
 
 Stash it. ’Stache it.

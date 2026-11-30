@@ -6,7 +6,7 @@ m-stash is a small, self-hostable, multi-tenant API between your app and MongoDB
 
 Use it for profiles, preferences, game saves, and app-wide configuration. Personal records belong to users; shared records belong to the app. New records are private by default, with deliberate options for signed-in or public access.
 
-**Start building:** new here? The [5-minute build guide](quick.md) goes from a new app to per-user data. To run your own instance, follow the [Quickstart](quickstart.md) to deploy m-stash and provision an app. The [hosted site](https://m-stash.com/discover) is a demo, not a developer-account portal; app provisioning uses a platform token.
+**Start building:** new here? The [5-minute build guide](quick.md) adds sign-up and private per-user data to any page with one `<script>` tag. To run your own instance, follow the [Quickstart](quickstart.md) to deploy m-stash and provision an app. The [hosted site](https://m-stash.com/discover) is a demo, not a developer-account portal; app provisioning uses a platform token.
 
 ## Applications
 
@@ -84,7 +84,7 @@ A per-app `secretKey` can be supplied to a trusted backend for shared resource m
 | `POST /v1/try` | Start a blank live sandbox (when `TRY_SANDBOX=on`). Returns a publishable key, an expiry, and a one-time claim token. |
 | `POST /v1/builder/auth/signup` | Self-serve builder account (when `BUILDER_SIGNUP=open`). Returns a session on the free plan. |
 | `GET /mstash.js` | The zero-dependency client (browsers and Node 18+), importable from any origin: `import { createClient } from "https://<deployment>/mstash.js"`. |
-| `GET /mstash-embed.js` | Standalone classic browser script; configure it with `data-app-key` and optionally `data-api-url`. See [integration.md](integration.md#standalone-browser-script). |
+| `GET /mstash-embed.js` | One-tag browser setup: `<script src="https://<deployment>/mstash-embed.js" data-app-key="pk_…"></script>` exposes the full client as `window.mStash`. Optional `data-api-url` and `data-persist`. See [integration.md](integration.md#standalone-browser-script). |
 | `GET /mstash.d.ts` | TypeScript declarations for the client. Save it next to `mstash.js` and imports are typed, including your own record shapes: `stash.me.get<Note>("notes", "first")`. `/mstash.js` also points to it with an `X-TypeScript-Types` header for Deno. |
 | `GET /v1/tutorials`, `/v1/tutorials/{slug}`, `/v1/tutorials/{slug}.md` | Step-by-step tutorials from `tutorials/*.md`, stamped with this deployment's origin. Rendered at `/tutorials`. |
 | `GET /v1/stats` | Public, aggregate counts (registered stashers, live apps, records, recent vibes) when `PUBLIC_STATS` is on. Counts only. |

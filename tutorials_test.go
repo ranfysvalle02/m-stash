@@ -95,7 +95,7 @@ func TestClientScriptIsImportableFromAnyOrigin(t *testing.T) {
 		!strings.HasPrefix(rec.Header().Get("Content-Type"), "text/javascript") ||
 		rec.Header().Get("X-TypeScript-Types") != "" ||
 		strings.Contains(rec.Body.String(), "export { MStashError, createClient }") ||
-		!strings.Contains(rec.Body.String(), "global.mStash = instance") {
+		!strings.Contains(rec.Body.String(), "global.mStash = new MStashClient(") {
 		t.Fatalf("embed: status=%d headers=%v", rec.Code, rec.Header())
 	}
 

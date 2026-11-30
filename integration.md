@@ -51,28 +51,30 @@ For a separate browser origin, configure the exact origin including port under *
 
 ## Standalone browser script
 
-Load a classic script directly from your deployment, or copy `/mstash-embed.js` to a CDN or static host. It initializes `window.mStash` synchronously and exposes `window.MStashClient` for additional instances. Supply your publishable `pk_...` key; never put a secret key or platform token in browser code.
+One tag, no build step. Load the classic script from your deployment, or copy `/mstash-embed.js` to a CDN or static host. It sets `window.mStash` synchronously to the full `mstash.js` client (`signup`, `login`, `me`, `shared`, `public`, atomic `increment`). It also exposes `window.MStashClient` for more instances and `window.MStashError`. Supply your publishable `pk_...` key; never put a secret key or platform token in browser code. The console's app cards and the vibe lab's **Copy-paste it** list generate this tag with your key filled in.
 
 ```html
 <script src="https://m-stash.com/mstash-embed.js"
-        data-api-url="https://m-stash.com"
-        data-app-key="pk_your_publishable_key"></script>
-<script>
-  async function createProfile(email, password, username) {
-    await window.mStash.signup({ email, password, username });
-    await window.mStash.savePersonal("profile", {
-      slug: "main", title: "Player one", data: { favoriteMode: "arcade" },
-      visibility: "private"
-    });
-    const result = await window.mStash.getPersonal("profile", "main");
-    return result.data;
-  }
+        data-app-key="pk_your_publishable_key"
+        data-persist="session"></script>
+<script type="module">
+  await mStash.signup({ email, password, username });
+  await mStash.me.create("profile", {
+    slug: "main", title: "Player one", visibility: "private", data: { favoriteMode: "arcade" },
+  });
+  const { data } = await mStash.me.get("profile", "main");
 </script>
 ```
 
-`data-api-url` defaults to the script's origin; set it explicitly when hosting the file on a different CDN. Configure the **page's** origin in the app's allowed origins (or deployment default). The script uses the signup/login bearer token in memory and sends `credentials: "omit"`; it does not rely on cross-site cookies. Reloading the page loses the token. `logout()` only forgets it locally.
+| Attribute | Meaning |
+| --- | --- |
+| `data-app-key` | Required publishable key. `?app=pk_...` on the script URL also works. If the key is missing or invalid, the console logs a fix-it hint and `window.mStash` is `null`. |
+| `data-api-url` | Defaults to the script's origin. Set it when you host the file on a different CDN. |
+| `data-persist` | `session` or `local` keeps the bearer token in `sessionStorage` or `localStorage` so reloads stay signed in. Omitted, the token lives in memory only. Any script on the page can read stored tokens, so persist only on pages you trust. |
 
-`savePersonal` creates with POST; use `updatePersonal(type, slug, record)` for a full PUT replacement, not another POST. `getShared` reads authenticated shared records, while `getPublicShared` reads public shared records without login. The embed has no shared-write methods: use an admin session or a trusted backend with the secret key. Additional clients use `new window.MStashClient({ apiUrl, appKey, token })`; the token, if supplied, must be a user bearer token.
+Configure the **page's** origin in the app's allowed origins (or the deployment default). The client sends `credentials: "omit"` and never relies on cross-site cookies. `logout()` only forgets the token locally. A rejected origin returns a readable `403` naming the origin to add. A request that never gets a response rejects with an `MStashError` with `status: 0` and `body.code: "network_error"`.
+
+The earlier method names remain as aliases: `savePersonal` (`me.create`), `updatePersonal` (`me.update`, a full PUT), `getPersonal` (`me.get`), `getShared` (`shared.get`), and `getPublicShared` (`public.get`). Shared writes need an admin session or a trusted backend with the secret key. Additional clients use `new window.MStashClient({ apiUrl, appKey, token, persist })`; a supplied token must be a user bearer token.
 
 ## Verify a token on your backend
 

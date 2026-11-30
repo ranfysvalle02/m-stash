@@ -45,8 +45,8 @@ func TestAppCORSPreflightAndActualOrigin(t *testing.T) {
 		{"keyless preflight", "OPTIONS", "/v1/auth/verify", "http://localhost:8000", "authorization, content-type, x-m-stash-app", false, 200, "http://localhost:8000"},
 		{"preflight is not authorization", "OPTIONS", "/v1/auth/verify", "https://evil.example", "x-m-stash-app", false, 200, "https://evil.example"},
 		{"actual allowed", "GET", "/v1/auth/verify", "http://localhost:8000", "", true, 401, "http://localhost:8000"},
-		{"actual denied", "GET", "/v1/auth/verify", "https://evil.example", "", true, 403, ""},
-		{"mutation denied", "POST", "/v1/auth/signup", "https://evil.example", "", true, 403, ""},
+		{"actual denied", "GET", "/v1/auth/verify", "https://evil.example", "", true, 403, "https://evil.example"},
+		{"mutation denied", "POST", "/v1/auth/signup", "https://evil.example", "", true, 403, "https://evil.example"},
 		{"keyed preflight denied", "OPTIONS", "/v1/auth/verify?app=pk_test", "https://evil.example", "x-m-stash-app", false, 403, ""},
 		{"platform preflight still restricted", "OPTIONS", "/v1/builder/me", "https://evil.example", "x-m-stash-app", false, 403, ""},
 	} {
@@ -64,6 +64,11 @@ func TestAppCORSPreflightAndActualOrigin(t *testing.T) {
 			handler.ServeHTTP(response, req)
 			if response.Code != tc.wantStatus || response.Header().Get("Access-Control-Allow-Origin") != tc.wantOrigin {
 				t.Fatalf("status = %d, origin = %q; want %d, %q", response.Code, response.Header().Get("Access-Control-Allow-Origin"), tc.wantStatus, tc.wantOrigin)
+			}
+			if tc.wantStatus == 403 && tc.method != "OPTIONS" {
+				if response.Header().Get("Access-Control-Allow-Credentials") != "" || !strings.Contains(response.Body.String(), tc.origin) {
+					t.Fatalf("denied response must be readable without credentials and name the origin: %s", response.Body.String())
+				}
 			}
 		})
 	}

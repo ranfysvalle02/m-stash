@@ -6,17 +6,29 @@ const client = readFileSync(new URL("../vibe_starter/mstash.js", import.meta.url
 const wrapper = readFileSync(new URL("../vibe_starter/mstash-embed.js", import.meta.url), "utf8");
 const exports = "\nexport { MStashError, createClient };\n";
 
-function loadEmbed(dataset, fetch) {
+function loadEmbed(dataset, fetch, { src = "https://cdn.example/mstash-embed.js", sessionStorage, location } = {}) {
   if (!client.endsWith(exports)) throw new Error("Client export marker is missing");
-  const window = {};
+  const window = { sessionStorage };
+  const console = { error: vi.fn() };
   runInNewContext(`(function () {\n${client.slice(0, -exports.length)}\n${wrapper}\n})();`, {
     window,
-    document: { currentScript: { src: "https://cdn.example/mstash-embed.js", dataset } },
+    document: { currentScript: { src, dataset } },
     fetch,
+    console,
+    location,
     URL,
     URLSearchParams,
   });
-  return window;
+  return Object.assign(window, { console });
+}
+
+function memoryStorage() {
+  const values = new Map();
+  return {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: (key) => values.delete(key),
+  };
 }
 
 describe("standalone browser client", () => {
@@ -64,6 +76,41 @@ describe("standalone browser client", () => {
     expect(fetch.mock.calls[0][0]).toBe("https://cdn.example/v1/auth/login");
     expect(() => new MStashClient({ appKey: "sk_secret" })).toThrow("publishable");
     expect(() => new MStashClient({ appKey: "pk_app", token: "sk_secret" })).toThrow("Secret");
-    expect(() => loadEmbed({}, fetch)).toThrow("publishable");
+  });
+
+  it("logs a fix-it hint instead of crashing the page when the key is missing", () => {
+    const fetch = vi.fn();
+    const loaded = loadEmbed({}, fetch);
+    expect(loaded.mStash).toBeNull();
+    expect(typeof loaded.MStashClient).toBe("function");
+    expect(loaded.console.error).toHaveBeenCalledWith(expect.stringContaining('data-app-key="pk_…"'));
+  });
+
+  it("reads the key from ?app=, exposes the full client, and persists the token when asked", async () => {
+    const storage = memoryStorage();
+    const fetch = vi.fn()
+      .mockResolvedValueOnce({ ok: true, text: async () => JSON.stringify({ token: "user-token" }) })
+      .mockResolvedValue({ ok: true, text: async () => JSON.stringify({ data: [], page: { limit: 20, nextCursor: null } }) });
+    const options = { src: "https://cdn.example/mstash-embed.js?app=pk_query", sessionStorage: storage };
+    const first = loadEmbed({ persist: "session" }, fetch, options);
+    await first.mStash.login({ email: "a@example.com", password: "long-password" });
+    await first.mStash.me.list("notes");
+    expect(fetch.mock.calls[1][1].headers).toMatchObject({ "X-M-Stash-App": "pk_query", Authorization: "Bearer user-token" });
+
+    const reloaded = loadEmbed({ persist: "session" }, fetch, options);
+    expect(reloaded.mStash.token).toBe("user-token");
+    reloaded.mStash.logout();
+    expect(loadEmbed({ persist: "session" }, fetch, options).mStash.token).toBeNull();
+  });
+
+  it("turns an opaque network or CORS failure into an actionable MStashError", async () => {
+    const fetch = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+    const { mStash } = loadEmbed({ appKey: "pk_app" }, fetch, { location: { origin: "http://localhost:5173" } });
+    await expect(mStash.public.list("notes")).rejects.toMatchObject({
+      name: "MStashError",
+      status: 0,
+      body: { code: "network_error" },
+      message: expect.stringContaining("http://localhost:5173"),
+    });
   });
 });

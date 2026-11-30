@@ -101,6 +101,7 @@ import { ToastProvider } from "./console/Toast";
 import { useToast } from "./console/toastContext";
 import { consoleAuthMode, onceByKey, takeOAuthReturn, type ConsoleAuthMode } from "./console/oauthReturn";
 import { AiPromptPanel } from "./console/AiPromptPanel";
+import { EmbedQuickstart, ScriptTagCopy } from "./console/EmbedQuickstart";
 import { AppInspector } from "./console/AppInspector";
 import { ConfirmButton } from "./console/ConfirmButton";
 import { PersonaBar, Wiretap } from "./vibe/PersonaWiretap";
@@ -4386,23 +4387,18 @@ function GuideContent() {
           />
           <CopyableSnippet
             title="Create a private user profile"
-            description="Run in your app after sign-up. The owner comes from the user's token."
+            description="Run in your app. One script tag adds the client; the owner comes from the user's token, never the browser."
             code={[
-              'const response = await fetch(`${API_URL}/v1/me/resources/profile`, {',
-              '  method: "POST",',
-              '  headers: {',
-              '    "X-M-Stash-App": APP_KEY,',
-              '    Authorization: `Bearer ${accessToken}`,',
-              '    "Content-Type": "application/json",',
-              '  },',
-              '  body: JSON.stringify({',
+              `<script src="${window.location.origin}/mstash-embed.js" data-app-key="pk_…"></script>`,
+              '<script type="module">',
+              '  await mStash.signup({ email, password, username });',
+              '  await mStash.me.create("profile", {',
               '    slug: "main",',
               '    title: "My profile",',
               '    visibility: "private",',
               '    data: { displayName: "Ada" },',
-              '  }),',
-              '});',
-              'if (!response.ok) throw new Error("Profile save failed");',
+              '  });',
+              '</script>',
             ].join("\n")}
           />
           <CopyableSnippet
@@ -5453,7 +5449,7 @@ function ConsoleAppRow({
   const [copied, setCopied] = useState(false);
   const [savedOrigins, setSavedOrigins] = useState(false);
   const [usage, setUsage] = useState<BuilderAppUsage>();
-  const [connectTab, setConnectTab] = useState<"" | "run" | "code" | "ai">("");
+  const [connectTab, setConnectTab] = useState<"" | "embed" | "run" | "code" | "ai">("");
   const [showInspector, setShowInspector] = useState(false);
   // A freshly kept vibe app opens straight to its owner login, the one thing
   // the sandbox's throwaway credentials can't give the builder.
@@ -5632,6 +5628,10 @@ function ConsoleAppRow({
               <AlertTriangle aria-hidden="true" size={13} /> Any origin can use this key in a browser. Add your site below to lock it down.
             </p>
           )}
+          <div className="console-embed-line">
+            <span>Add to any HTML page</span>
+            <ScriptTagCopy base={window.location.origin} pk={app.publishableKey} />
+          </div>
         </div>
         <div className="console-key">
           <code>{app.publishableKey}</code>
@@ -5679,7 +5679,7 @@ function ConsoleAppRow({
           </button>
           <button
             className="button secondary"
-            onClick={() => setConnectTab((value) => (value === "" ? "run" : ""))}
+            onClick={() => setConnectTab((value) => (value === "" ? "embed" : ""))}
             type="button"
           >
             <Code2 aria-hidden="true" size={15} /> {connectTab === "" ? "Test and connect" : "Hide"}
@@ -5780,6 +5780,9 @@ function ConsoleAppRow({
         {connectTab !== "" && (
           <div className="console-connect">
             <div className="console-connect-tabs" role="tablist">
+              <button type="button" role="tab" aria-selected={connectTab === "embed"} className={connectTab === "embed" ? "active" : ""} onClick={() => setConnectTab("embed")}>
+                Drop-in script
+              </button>
               <button type="button" role="tab" aria-selected={connectTab === "run"} className={connectTab === "run" ? "active" : ""} onClick={() => setConnectTab("run")}>
                 Run the loop
               </button>
@@ -5787,17 +5790,30 @@ function ConsoleAppRow({
                 Build with AI
               </button>
               <button type="button" role="tab" aria-selected={connectTab === "code"} className={connectTab === "code" ? "active" : ""} onClick={() => setConnectTab("code")}>
-                Client code
+                Raw fetch
               </button>
             </div>
-            {connectTab === "run" ? (
+            {connectTab === "embed" ? (
+              <EmbedQuickstart
+                base={window.location.origin}
+                pk={app.publishableKey}
+                appName={app.displayName}
+                originNote={
+                  (app.allowedOrigins ?? []).includes("*")
+                    ? "This app accepts any origin, so the demo runs from localhost or CodePen as-is. Lock origins down before you launch."
+                    : (app.allowedOrigins ?? []).length === 0
+                      ? "This app uses the deployment's default origins. If the page reports an origin error, add where it runs above (for example http://localhost:5173, or https://cdpn.io for CodePen)."
+                      : "This app only accepts its allowed origins above. Add where the page runs (for example http://localhost:5173, or https://cdpn.io for CodePen) first."
+                }
+              />
+            ) : connectTab === "run" ? (
               <ApiLoopRunner base={window.location.origin} pk={app.publishableKey} mode="app" appName={app.displayName} />
             ) : connectTab === "ai" ? (
               <AiPromptPanel app={app} apiBase={window.location.origin} onAddOrigin={(origin) => void addAllowedOrigin(origin)} />
             ) : (
               <CopyableSnippet
-                title="Starter client"
-                description="Paste into your app. Bearer tokens, credentials omit — the publishable key is safe in frontend code."
+                title="Raw fetch, no client"
+                description="Plain fetch calls for any stack. Bearer tokens, credentials omit; the publishable key is safe in frontend code."
                 code={connectSnippet}
               />
             )}

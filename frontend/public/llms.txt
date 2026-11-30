@@ -72,6 +72,7 @@ curl -X POST "$API_URL/v1/me/resources/save" \
 
 - Hosted demo: https://m-stash.com/discover
 - Client: `/mstash.js` — zero-dependency ES module for browsers and Node 18+, importable from any origin. `createClient({ api, app, token? })` with `signup`, `login`, `me.*`, `shared.*`, `public.*`, and atomic `increment`. TypeScript declarations: `/mstash.d.ts` (save next to `mstash.js`; `get<T>`, `create<T>`, and friends type your record `data`).
+- No-build browser embed: `<script src="/mstash-embed.js" data-app-key="pk_…"></script>` exposes the same client as `window.mStash`. Optional `data-api-url` (defaults to the script origin) and `data-persist="session"|"local"` (stay signed in across reloads). Network/CORS failures reject with `MStashError` `status: 0`; a disallowed origin gets a readable 403 naming it.
 - Tutorials: `/tutorials` (human) and `/v1/tutorials/{slug}.md` (raw Markdown, stamped with this deployment's origin). Index at `/v1/tutorials`.
 - Public stats: `GET /v1/stats` — aggregate counts (stashers, live apps, records, recent vibes) when enabled.
 - Agent skill (plug-and-play `SKILL.md` for Cursor, Claude Code, and other coding agents, stamped with this deployment's origin): `/skill.md`

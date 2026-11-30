@@ -215,11 +215,47 @@ export interface ClientOptions {
 
 export declare function createClient(options: ClientOptions): MStashClient;
 
+/** `window.mStash` from `/mstash-embed.js`: the full client plus the original embed method names. */
+export interface EmbedClient extends MStashClient {
+  savePersonal<T extends RecordData = RecordData>(
+    type: string,
+    record: ResourceInput<T> & { slug: string },
+  ): Promise<Single<Resource<T>>>;
+  updatePersonal<T extends RecordData = RecordData>(
+    type: string,
+    slug: string,
+    record: ResourceInput<T>,
+  ): Promise<Single<Resource<T>>>;
+  getPersonal<T extends RecordData = RecordData>(type: string, slug: string): Promise<Single<Resource<T>>>;
+  getShared<T extends RecordData = RecordData>(type: string, slug: string): Promise<Single<Resource<T>>>;
+  getPublicShared<T extends RecordData = RecordData>(type: string, slug: string): Promise<Single<PublicResource<T>>>;
+}
+
+export interface EmbedOptions {
+  /** Defaults to the origin the embed script was loaded from. */
+  apiUrl?: string;
+  /** The app's publishable key (`pk_…`). */
+  appKey: string;
+  /** A user bearer token to start with. Never a secret key. */
+  token?: string | null;
+  /** Keep the token across reloads in `sessionStorage` or `localStorage`. Off by default. */
+  persist?: "session" | "local" | null;
+}
+
+declare global {
+  interface Window {
+    /** Configured from the embed `<script>` tag; `null` when its `data-app-key` is missing or invalid. */
+    mStash: EmbedClient | null;
+    MStashClient: new (options: EmbedOptions) => EmbedClient;
+    MStashError: typeof MStashError;
+  }
+}
+
 export declare class MStashError extends Error {
   constructor(status: number, body: unknown);
   name: "MStashError";
-  /** HTTP status code. */
+  /** HTTP status code, or `0` when the request never got a response (offline, or blocked by CORS). */
   status: number;
-  /** Parsed error body, usually `{ error: string }`. */
-  body: { error?: string; [key: string]: unknown } | null;
+  /** Parsed error body, usually `{ error: string }`; `code` is `"network_error"` when `status` is 0. */
+  body: { error?: string; code?: string; [key: string]: unknown } | null;
 }

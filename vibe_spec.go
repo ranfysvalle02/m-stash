@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"html"
 	"strconv"
 	"strings"
 )
@@ -503,6 +504,10 @@ func renderVibeSnippets(spec vibeSpec, baseURL, appKey string) []vibeSnippet {
 
 	snippets := []vibeSnippet{}
 
+	if embed := vibeEmbedSnippet(spec, baseURL, appKey); embed.Code != "" {
+		snippets = append(snippets, embed)
+	}
+
 	if owner := spec.ownerSections(); len(owner) > 0 {
 		section := owner[0]
 		snippets = append(snippets, vibeSnippet{
@@ -567,6 +572,50 @@ func renderVibeSnippets(spec vibeSpec, baseURL, appKey string) []vibeSnippet {
 	}
 
 	return snippets
+}
+
+// vibeEmbedSnippet is the no-build path: one script tag exposes window.mStash,
+// then a module script uses it. It is rendered as text, never as markup.
+func vibeEmbedSnippet(spec vibeSpec, baseURL, appKey string) vibeSnippet {
+	owner, member := spec.ownerSections(), spec.memberSections()
+	if len(owner) == 0 && len(member) == 0 {
+		return vibeSnippet{}
+	}
+	var b strings.Builder
+	b.WriteString("<script src=\"" + html.EscapeString(strings.TrimRight(baseURL, "/")) + "/mstash-embed.js\"\n")
+	b.WriteString("        data-app-key=\"" + html.EscapeString(appKey) + "\" data-persist=\"session\"></script>\n")
+	b.WriteString("<script type=\"module\">\n")
+	if len(owner) > 0 {
+		b.WriteString("  // Anyone can read the public " + strings.ToLower(owner[0].Title) + ", no login\n")
+		b.WriteString("  const { data: " + jsIdent(owner[0].Type) + " } = await mStash.public.list(\"" + owner[0].Type + "\");\n")
+	}
+	if len(member) > 0 {
+		section := member[0]
+		if len(owner) > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString("  // A customer signs up; the server scopes their records to them\n")
+		b.WriteString("  await mStash.signup({ email, password, username });\n")
+		b.WriteString("  await mStash.me.create(\"" + section.Type + "\", " + vibeSampleBody(section) + ");\n")
+		b.WriteString("  const { data: mine } = await mStash.me.list(\"" + section.Type + "\");\n")
+	}
+	b.WriteString("</script>")
+	return vibeSnippet{Title: "Drop it into any HTML page", Language: "html", Code: b.String()}
+}
+
+// jsIdent turns a record type such as "menu-items" into "menuItems".
+func jsIdent(value string) string {
+	parts := strings.Split(value, "-")
+	for index := 1; index < len(parts); index++ {
+		if parts[index] != "" {
+			parts[index] = strings.ToUpper(parts[index][:1]) + parts[index][1:]
+		}
+	}
+	ident := strings.Join(parts, "")
+	if ident == "" || (ident[0] >= '0' && ident[0] <= '9') {
+		return "records"
+	}
+	return ident
 }
 
 // vibeSampleBody renders a representative request body literal for a section.

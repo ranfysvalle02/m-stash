@@ -229,6 +229,11 @@ func TestRenderVibeSnippetsEmbedsRequestOriginAndKey(t *testing.T) {
 	if strings.Contains(code, vibeStarterPlaceholder) {
 		t.Fatalf("snippets used placeholder key despite a live key:\n%s", code)
 	}
+	if first := snippets[0]; first.Language != "html" ||
+		!strings.Contains(first.Code, `<script src="https://live.example/mstash-embed.js"`) ||
+		!strings.Contains(first.Code, `data-app-key="pk_live_123"`) || !strings.Contains(first.Code, "mStash.") {
+		t.Fatalf("first snippet should be the script-tag embed:\n%s", first.Code)
+	}
 
 	// With no live key, the placeholder stands in — but still no stored host.
 	fallback := renderVibeSnippets(spec, "http://localhost:4000", "")

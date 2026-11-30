@@ -9,6 +9,8 @@
 //
 // Server-side shared writes: createClient({ api, app, token: process.env.M_STASH_SECRET_KEY }).
 // Never ship a secret key (sk_…) to a browser; the publishable key (pk_…) is safe there.
+// Plain HTML, no build step: <script src="https://…/mstash-embed.js" data-app-key="pk_…"></script>
+// exposes this same client as window.mStash.
 // TypeScript: keep mstash.d.ts next to this file and the types are picked up automatically.
 
 class MStashError extends Error {
@@ -30,12 +32,26 @@ function createClient({ api, app, token = null, fetch: fetchImpl = globalThis.fe
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (bearer) headers.Authorization = `Bearer ${bearer}`;
     const search = query ? new URLSearchParams(Object.entries(query).filter(([, value]) => value != null)).toString() : "";
-    const response = await fetchImpl(base + path + (search ? `?${search}` : ""), {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-      credentials: "omit",
-    });
+    let response;
+    try {
+      response = await fetchImpl(base + path + (search ? `?${search}` : ""), {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        credentials: "omit",
+      });
+    } catch (cause) {
+      // Browsers report CORS rejections and unreachable hosts as an opaque TypeError.
+      const page = globalThis.location?.origin;
+      const error = new MStashError(0, {
+        error:
+          `Could not reach m-stash at ${base}.` +
+          (page ? ` If ${page} is not in the app's Allowed browser origins, add it in the console.` : ""),
+        code: "network_error",
+      });
+      error.cause = cause;
+      throw error;
+    }
     const text = await response.text();
     let payload = null;
     try {
