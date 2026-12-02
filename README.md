@@ -136,7 +136,7 @@ Vibe shares download the same kit from their share link.
 
 ## MongoDB-native power, same un-leakable ownership
 
-These capabilities lean on MongoDB engines directly — no extra services — and every one stays bound to the ownership model: the scope filter is the API's identity, never a rule the developer has to remember. They are additive and toggle-gated, so an existing deployment behaves identically until you turn them on. There is a timed [5-minute demo script](demo.md).
+These capabilities lean on MongoDB engines directly — no extra services — and every one stays bound to the ownership model: the scope filter is the API's identity, never a rule the developer has to remember. They are additive and toggle-gated, so an existing deployment behaves identically until you turn them on. The design is written up in [blog-mongodb.md](blog-mongodb.md), and there is a timed [5-minute demo script](demo.md).
 
 - **Richer reads, still only narrowing scope.** List endpoints accept `?filter=` (a closed allow-list of operators over `data.*`), `?q=` text search, `?sort=`, `?include=`/`?select=` projection, `?count=1`, and keyset `?cursor=` paging. There is no raw query language, and the owner filter is always applied first.
 - **Deeper writes, still race-free.** `PUT ?upsert=1` creates-or-replaces atomically, and `PATCH` carries a closed verb set — `increment`, `merge`, `unset`, `toggle`, `addToSet`, `pull`, and a capped `push` — all scoped to `data.*` and compiled server-side, so a caller can never inject an operator or touch a system field.
