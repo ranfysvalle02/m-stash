@@ -27,6 +27,8 @@ var settingOverrideBSONKeys = map[string]string{
 	"builderSignupDailyLimit": "builderSignupDailyLimit",
 	"demoSeed":                "demoSeed",
 	"webhookDelivery":         "webhookDelivery",
+	"realtime":                "realtime",
+	"semantic":                "semantic",
 	"freeTierMaxApps":         "freeTierMaxApps",
 	"freeTierMaxUsers":        "freeTierMaxUsers",
 	"freeTierMaxRecords":      "freeTierMaxRecords",
@@ -172,6 +174,8 @@ type adminSettingsPatch struct {
 	BuilderSignupDailyLimit *int     `json:"builderSignupDailyLimit"`
 	DemoSeed                *bool    `json:"demoSeed"`
 	WebhookDelivery         *bool    `json:"webhookDelivery"`
+	Realtime                *bool    `json:"realtime"`
+	Semantic                *bool    `json:"semantic"`
 	FreeTierMaxApps         *int     `json:"freeTierMaxApps"`
 	FreeTierMaxUsers        *int     `json:"freeTierMaxUsers"`
 	FreeTierMaxRecords      *int     `json:"freeTierMaxRecords"`
@@ -275,6 +279,8 @@ func (app *application) patchAdminSettings(w http.ResponseWriter, r *http.Reques
 		"builderSignupOpen": patch.BuilderSignupOpen,
 		"demoSeed":          patch.DemoSeed,
 		"webhookDelivery":   patch.WebhookDelivery,
+		"realtime":          patch.Realtime,
+		"semantic":          patch.Semantic,
 		"vibeLearn":         patch.VibeLearn,
 		"publicStats":       patch.PublicStats,
 	} {

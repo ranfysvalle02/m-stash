@@ -65,6 +65,7 @@ import {
   type AppLimits,
   type BuilderApp,
   type BuilderAppInput,
+  type BuilderAppMongoStatus,
   type BuilderAppUsage,
   type BuilderMe,
   type Namespace,
@@ -5454,6 +5455,7 @@ function ConsoleAppRow({
   // A freshly kept vibe app opens straight to its owner login, the one thing
   // the sandbox's throwaway credentials can't give the builder.
   const [showOwner, setShowOwner] = useState(() => highlight && Boolean(app.vibe));
+  const [showAtlas, setShowAtlas] = useState(false);
   const cardRef = useRef<HTMLLIElement>(null);
 
   const loadUsage = useCallback(() => {
@@ -5699,6 +5701,15 @@ function ConsoleAppRow({
           >
             <KeyRound aria-hidden="true" size={15} /> Owner login
           </button>
+          <button
+            aria-expanded={showAtlas}
+            className="button secondary"
+            onClick={() => setShowAtlas((value) => !value)}
+            type="button"
+            title="Connect your own Atlas cluster, export your data, and migrate off the shared deployment"
+          >
+            <GraduationCap aria-hidden="true" size={15} /> Graduate to Atlas
+          </button>
           <a
             className="button secondary"
             download
@@ -5777,6 +5788,7 @@ function ConsoleAppRow({
           </div>
         )}
         {showOwner && <OwnerLoginPanel appId={app.id} appName={app.displayName} />}
+        {showAtlas && <AtlasPanel appId={app.id} appName={app.displayName} appSlug={app.slug} />}
         {connectTab !== "" && (
           <div className="console-connect">
             <div className="console-connect-tabs" role="tablist">
@@ -5906,6 +5918,147 @@ function OwnerLoginPanel({ appId, appName }: { appId: string; appName: string })
           {busy ? <LoaderCircle aria-hidden="true" className="spin" size={15} /> : <Save aria-hidden="true" size={15} />} Save owner login
         </button>
       </form>
+      {error && (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+// AtlasPanel is the "graduate to Atlas" console action: the owner can download a
+// portable export of their data any time (proof there is no lock-in), and — when
+// they are ready to run on their own cluster — connect a BYO Atlas connection
+// string and copy their data into it. The connection string is verified before
+// it is stored, encrypted at rest, and never shown back; only the host and a
+// last-verified time come back. This is the funnel: m-stash is the safest front
+// door, and the door opens straight onto the customer's own Atlas.
+function AtlasPanel({ appId, appName, appSlug }: { appId: string; appName: string; appSlug: string }) {
+  const toast = useToast();
+  const [status, setStatus] = useState<BuilderAppMongoStatus | null>(null);
+  const [uri, setUri] = useState("");
+  const [busy, setBusy] = useState<"" | "connect" | "disconnect" | "migrate" | "export">("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    api
+      .builderAppMongoStatus(appId)
+      .then((value) => {
+        if (active) setStatus(value);
+      })
+      .catch((requestError) => {
+        if (active) setError(messageFromError(requestError));
+      });
+    return () => {
+      active = false;
+    };
+  }, [appId]);
+
+  async function connect(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy("connect");
+    setError("");
+    try {
+      setStatus(await api.setBuilderAppMongo(appId, uri.trim()));
+      setUri("");
+      toast.success(`${appName} is now connected to your Atlas cluster.`);
+    } catch (requestError) {
+      setError(messageFromError(requestError));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function disconnect() {
+    setBusy("disconnect");
+    setError("");
+    try {
+      setStatus(await api.clearBuilderAppMongo(appId));
+      toast.success("Disconnected from your Atlas cluster.");
+    } catch (requestError) {
+      setError(messageFromError(requestError));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function migrate() {
+    setBusy("migrate");
+    setError("");
+    try {
+      const result = await api.migrateBuilderAppMongo(appId);
+      const total = Object.values(result.copied).reduce((sum, count) => sum + count, 0);
+      toast.success(`Copied ${total} document${total === 1 ? "" : "s"} into ${result.database}.`);
+    } catch (requestError) {
+      setError(messageFromError(requestError));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function exportData() {
+    setBusy("export");
+    setError("");
+    try {
+      await api.downloadBuilderAppExport(appId, `${appSlug}-export.jsonl`);
+    } catch (requestError) {
+      setError(messageFromError(requestError));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  return (
+    <section className="console-owner" aria-label="Graduate to Atlas">
+      <h3>
+        <GraduationCap aria-hidden="true" size={15} /> Graduate to Atlas
+      </h3>
+      <p>
+        Your data lives in MongoDB today and it is always yours. Download a
+        portable copy any time, or connect your own Atlas cluster and copy your
+        data into it — no lock-in, no rewrite.
+      </p>
+      <div className="console-app-actions">
+        <button className="button secondary" disabled={busy !== ""} onClick={() => void exportData()} type="button">
+          {busy === "export" ? <LoaderCircle aria-hidden="true" className="spin" size={15} /> : <Download aria-hidden="true" size={15} />} Export data
+        </button>
+      </div>
+      {status?.configured ? (
+        <>
+          <p>
+            Connected to <strong>{status.host || "your Atlas cluster"}</strong>
+            {status.verifiedAt ? <> · verified {displayDate(status.verifiedAt)}</> : null}.
+          </p>
+          <div className="console-app-actions">
+            <button className="button primary" disabled={busy !== ""} onClick={() => void migrate()} type="button">
+              {busy === "migrate" ? <LoaderCircle aria-hidden="true" className="spin" size={15} /> : <Database aria-hidden="true" size={15} />} Copy data to Atlas
+            </button>
+            <ConfirmButton className="button secondary danger-button" disabled={busy !== ""} confirmLabel="Disconnect" onConfirm={() => void disconnect()}>
+              {busy === "disconnect" ? <LoaderCircle aria-hidden="true" className="spin" size={15} /> : <X aria-hidden="true" size={15} />} Disconnect
+            </ConfirmButton>
+          </div>
+        </>
+      ) : (
+        <form className="profile-form console-owner-form" onSubmit={(event) => void connect(event)}>
+          <label>
+            Atlas connection string
+            <input
+              autoComplete="off"
+              onChange={(event) => setUri(event.target.value)}
+              placeholder="mongodb+srv://user:pass@cluster.mongodb.net"
+              spellCheck={false}
+              type="password"
+              value={uri}
+            />
+            <small>Verified before it is saved, encrypted at rest, and never shown again.</small>
+          </label>
+          <button className="button primary" disabled={busy !== "" || uri.trim() === ""} type="submit">
+            {busy === "connect" ? <LoaderCircle aria-hidden="true" className="spin" size={15} /> : <GraduationCap aria-hidden="true" size={15} />} Connect cluster
+          </button>
+        </form>
+      )}
       {error && (
         <p className="form-error" role="alert">
           {error}

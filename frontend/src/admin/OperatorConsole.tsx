@@ -167,6 +167,8 @@ type SettingsDraft = {
   builderSignupOpen: boolean
   demoSeed: boolean
   webhookDelivery: boolean
+  realtime: boolean
+  semantic: boolean
   vibeLearn: boolean
   publicStats: boolean
   trySandboxTTL: string
@@ -180,7 +182,7 @@ type SettingsDraft = {
   vibeDailyLimit: number
 }
 
-const BOOLEAN_KEYS = ["trySandbox", "builderSignupOpen", "demoSeed", "webhookDelivery", "vibeLearn", "publicStats"] as const
+const BOOLEAN_KEYS = ["trySandbox", "builderSignupOpen", "demoSeed", "webhookDelivery", "realtime", "semantic", "vibeLearn", "publicStats"] as const
 const DURATION_KEYS = ["trySandboxTTL", "vibeShareTTL"] as const
 const NUMBER_KEYS = [
   "builderSignupDailyLimit",
@@ -198,6 +200,8 @@ function draftFrom(effective: ResolvedSettings): SettingsDraft {
     builderSignupOpen: effective.builderSignupOpen,
     demoSeed: effective.demoSeed,
     webhookDelivery: effective.webhookDelivery,
+    realtime: effective.realtime,
+    semantic: effective.semantic,
     vibeLearn: effective.vibeLearn,
     publicStats: effective.publicStats,
     trySandboxTTL: effective.trySandboxTTL,
@@ -528,6 +532,8 @@ function PulsePanel() {
           {boolRow("builderSignupOpen", "Builder signup", "Allow self-serve builder accounts")}
           {boolRow("demoSeed", "Demo data", "Seed the storytelling demo on the default app")}
           {boolRow("webhookDelivery", "Webhook delivery", "Run the outbox delivery worker")}
+          {boolRow("realtime", "Realtime streams", "Serve /v1/me/stream and /v1/shared/stream over Change Streams (SSE)")}
+          {boolRow("semantic", "Semantic search", "Enable ?semantic= vector search on list endpoints (needs embeddings + Atlas)")}
           {boolRow("vibeLearn", "Vibe learning", "Use claimed apps' structure (never names or data) as reference designs for similar ideas")}
           {boolRow("publicStats", "Public stats", "Show aggregate counts (stashers, live apps, records) on the landing page via /v1/stats")}
           {durationRow("trySandboxTTL", "Try-it TTL", "Lifetime of a try-it sandbox, e.g. 24h")}

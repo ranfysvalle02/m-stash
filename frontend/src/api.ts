@@ -171,6 +171,16 @@ export interface BuilderAppUsage {
   limits?: AppLimits
 }
 
+// BuilderAppMongoStatus is the non-secret view of an app's "graduate to Atlas"
+// connection: whether a BYO cluster is wired up, its display host, and when it
+// was last verified. The connection string itself is never returned.
+export interface BuilderAppMongoStatus {
+  configured: boolean
+  host?: string
+  verifiedAt?: string | null
+  database?: string
+}
+
 // InspectedUser is a single end user of an app as shown in the console data
 // inspector. The password is never sent by the server.
 export interface InspectedUser {
@@ -303,6 +313,8 @@ export interface ResolvedSettings {
   builderSignupDailyLimit: number
   demoSeed: boolean
   webhookDelivery: boolean
+  realtime: boolean
+  semantic: boolean
   freeTierMaxApps: number
   freeTierMaxUsers: number
   freeTierMaxRecords: number
@@ -324,6 +336,8 @@ export interface SettingsOverrides {
   builderSignupDailyLimit?: number
   demoSeed?: boolean
   webhookDelivery?: boolean
+  realtime?: boolean
+  semantic?: boolean
   freeTierMaxApps?: number
   freeTierMaxUsers?: number
   freeTierMaxRecords?: number
@@ -368,6 +382,8 @@ export interface AdminSettingsPatch {
   builderSignupDailyLimit?: number
   demoSeed?: boolean
   webhookDelivery?: boolean
+  realtime?: boolean
+  semantic?: boolean
   freeTierMaxApps?: number
   freeTierMaxUsers?: number
   freeTierMaxRecords?: number
@@ -933,6 +949,61 @@ export const api = {
   async builderAppUsage(id: string) {
     const response = await request<APIEnvelope<BuilderAppUsage>>(`/v1/builder/apps/${encodeURIComponent(id)}/usage`, { retrySession: false })
     return response.data
+  },
+
+  // builderAppMongoStatus returns whether the app has graduated to its own Atlas
+  // cluster, with the non-secret display host and last-verified time.
+  async builderAppMongoStatus(id: string) {
+    const response = await request<APIEnvelope<BuilderAppMongoStatus>>(`/v1/builder/apps/${encodeURIComponent(id)}/mongo`, { retrySession: false })
+    return response.data
+  },
+
+  // setBuilderAppMongo verifies and stores an owner's BYO Atlas connection string
+  // (encrypted at rest). The plaintext URI is never echoed back.
+  async setBuilderAppMongo(id: string, uri: string) {
+    const response = await request<APIEnvelope<BuilderAppMongoStatus>>(`/v1/builder/apps/${encodeURIComponent(id)}/mongo`, {
+      method: 'PUT', body: { uri }, retrySession: false,
+    })
+    return response.data
+  },
+
+  // clearBuilderAppMongo disconnects the app from its BYO Atlas cluster.
+  async clearBuilderAppMongo(id: string) {
+    const response = await request<APIEnvelope<BuilderAppMongoStatus>>(`/v1/builder/apps/${encodeURIComponent(id)}/mongo`, {
+      method: 'DELETE', retrySession: false,
+    })
+    return response.data
+  },
+
+  // migrateBuilderAppMongo copies the app's owned data into its graduated Atlas
+  // cluster, upserting by _id so it is safe to re-run.
+  async migrateBuilderAppMongo(id: string) {
+    const response = await request<APIEnvelope<{ copied: Record<string, number>; database: string }>>(`/v1/builder/apps/${encodeURIComponent(id)}/mongo/migrate`, {
+      method: 'POST', retrySession: false,
+    })
+    return response.data
+  },
+
+  // downloadBuilderAppExport streams the app's owned data as a JSONL bundle and
+  // triggers a browser download. Auth rides on the builder session cookie.
+  async downloadBuilderAppExport(id: string, filename: string) {
+    const response = await fetch(`/v1/builder/apps/${encodeURIComponent(id)}/export`, { credentials: 'include' })
+    if (!response.ok) {
+      const payload = (await response.json().catch(() => ({}))) as { error?: string }
+      throw new APIError(response.status, payload.error ?? 'Export failed.')
+    }
+    const blob = await response.blob()
+    const url = URL.createObjectURL(blob)
+    try {
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = filename
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+    } finally {
+      URL.revokeObjectURL(url)
+    }
   },
 
   // deleteBuilderApp permanently removes an owned app and all of its tenant data,

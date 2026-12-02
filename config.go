@@ -28,13 +28,21 @@ type Config struct {
 	DefaultAppName      string
 	DemoSeed            bool
 	WebhookDelivery     bool
+	// RealtimeStreaming enables the Change Stream fan-out behind /v1/me/stream and
+	// /v1/shared/stream. It degrades gracefully: the endpoints 503 when off.
+	RealtimeStreaming   bool
 	WebhookPollInterval time.Duration
 	WebhookMaxAttempts  int
 	GeminiAPIKey        string
 	GeminiModel         string
-	VibeDailyLimit      int
-	VibeShareTTL        time.Duration
-	VibeMaxSandboxes    int
+	// GeminiEmbedModel embeds record text for semantic search; SemanticSearch
+	// gates the whole feature. Both degrade gracefully: without a key or an Atlas
+	// vector index, ?semantic= returns a clear 400 and nothing else changes.
+	GeminiEmbedModel string
+	SemanticSearch   bool
+	VibeDailyLimit   int
+	VibeShareTTL     time.Duration
+	VibeMaxSandboxes int
 	// VibeLearn lets claimed vibe apps serve (structure only) as reference designs for new generations.
 	VibeLearn bool
 	// PublicStats exposes aggregate counts (stashers, live apps, records) at /v1/stats.
@@ -89,6 +97,14 @@ func loadConfig() (Config, error) {
 		return Config{}, err
 	}
 	webhookDelivery, err := getEnvBool("WEBHOOK_DELIVERY", false)
+	if err != nil {
+		return Config{}, err
+	}
+	realtimeStreaming, err := getEnvBool("REALTIME", true)
+	if err != nil {
+		return Config{}, err
+	}
+	semanticSearch, err := getEnvBool("SEMANTIC", false)
 	if err != nil {
 		return Config{}, err
 	}
@@ -185,10 +201,13 @@ func loadConfig() (Config, error) {
 		DefaultAppName:      getEnv("DEFAULT_APP_NAME", "m-stash"),
 		DemoSeed:            demoSeed,
 		WebhookDelivery:     webhookDelivery,
+		RealtimeStreaming:   realtimeStreaming,
 		WebhookPollInterval: webhookPollInterval,
 		WebhookMaxAttempts:  webhookMaxAttempts,
 		GeminiAPIKey:        getEnv("GEMINI_API_KEY", ""),
 		GeminiModel:         getEnv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+		GeminiEmbedModel:    getEnv("GEMINI_EMBED_MODEL", "text-embedding-004"),
+		SemanticSearch:      semanticSearch,
 		VibeDailyLimit:      vibeDailyLimit,
 		VibeShareTTL:        vibeShareTTL,
 		VibeMaxSandboxes:    vibeMaxSandboxes,

@@ -629,6 +629,12 @@ func (app *application) handleBuilderApp(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		app.deleteBuilderAppUser(w, r, ownerID, appID, userID)
+	case len(segments) == 2 && segments[1] == "mongo":
+		app.builderAppMongo(w, r, ownerID, appID)
+	case len(segments) == 3 && segments[1] == "mongo" && segments[2] == "migrate":
+		app.builderAppMongoMigrate(w, r, ownerID, appID)
+	case len(segments) == 2 && segments[1] == "export":
+		app.builderAppExport(w, r, ownerID, appID)
 	case len(segments) == 2 && segments[1] == "resources":
 		app.listBuilderAppResources(w, r, ownerID, appID)
 	case len(segments) == 3 && segments[1] == "resources":

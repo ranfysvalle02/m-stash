@@ -61,6 +61,9 @@ func main() {
 	if err := ensureWebhookIndexes(ctx, database); err != nil {
 		log.Fatalf("Failed to create webhook indexes: %v", err)
 	}
+	if err := ensureReactionIndexes(ctx, database); err != nil {
+		log.Fatalf("Failed to create reaction indexes: %v", err)
+	}
 	if err := ensureVibeShareIndexes(ctx, database); err != nil {
 		log.Fatalf("Failed to create vibe share index: %v", err)
 	}
@@ -134,6 +137,31 @@ func main() {
 		app.webhooks.SetEnabled(true)
 		log.Printf("📡 Webhook delivery worker started (poll %s, max attempts %d)", appConfig.WebhookPollInterval, appConfig.WebhookMaxAttempts)
 	}
+
+	// The realtime hub fans a single resources Change Stream out to SSE clients.
+	// Pre-images let deletes stream too; both are best-effort and degrade quietly.
+	enableResourcePreImages(ctx, database)
+	app.realtime = newRealtimeHub(app)
+	app.realtime.Start()
+	if app.effectiveSettings(ctx).Realtime {
+		log.Print("📶 Realtime streaming enabled (/v1/me/stream, /v1/shared/stream)")
+	} else {
+		log.Print("📶 Realtime streaming disabled (toggle it live from /admin or set REALTIME=on)")
+	}
+
+	// Semantic search: a best-effort Atlas vector index plus a background worker
+	// that embeds record text. Both no-op gracefully off Atlas or without a key,
+	// and ?semantic= returns a clear 400 until they are ready.
+	ensureResourceVectorIndex(ctx, database)
+	app.embeddings = newEmbeddingWorker(app)
+	app.embeddings.Start()
+	if app.effectiveSettings(ctx).Semantic {
+		if app.vibeEnabled() {
+			log.Printf("🧠 Semantic search enabled (embedding model %s)", app.embeddingModelName())
+		} else {
+			log.Print("🧠 Semantic search is on but needs GEMINI_API_KEY to embed records")
+		}
+	}
 	server := &http.Server{
 		Addr:              ":" + appConfig.Port,
 		Handler:           app.Handler(authRateLimiter),
@@ -153,8 +181,17 @@ func main() {
 		if app.webhooks != nil {
 			app.webhooks.Stop(ctx)
 		}
+		if app.realtime != nil {
+			app.realtime.Stop(ctx)
+		}
+		if app.embeddings != nil {
+			app.embeddings.Stop(ctx)
+		}
 		if app.sweeper != nil {
 			app.sweeper.Stop(ctx)
+		}
+		if app.tenantClients != nil {
+			app.tenantClients.closeAll(ctx)
 		}
 		if err := server.Shutdown(ctx); err != nil {
 			log.Printf("Graceful shutdown failed: %v", err)

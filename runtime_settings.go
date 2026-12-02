@@ -30,6 +30,8 @@ type settingsOverrides struct {
 	BuilderSignupDailyLimit *int    `bson:"builderSignupDailyLimit,omitempty" json:"builderSignupDailyLimit,omitempty"`
 	DemoSeed                *bool   `bson:"demoSeed,omitempty" json:"demoSeed,omitempty"`
 	WebhookDelivery         *bool   `bson:"webhookDelivery,omitempty" json:"webhookDelivery,omitempty"`
+	Realtime                *bool   `bson:"realtime,omitempty" json:"realtime,omitempty"`
+	Semantic                *bool   `bson:"semantic,omitempty" json:"semantic,omitempty"`
 	FreeTierMaxApps         *int    `bson:"freeTierMaxApps,omitempty" json:"freeTierMaxApps,omitempty"`
 	FreeTierMaxUsers        *int    `bson:"freeTierMaxUsers,omitempty" json:"freeTierMaxUsers,omitempty"`
 	FreeTierMaxRecords      *int    `bson:"freeTierMaxRecords,omitempty" json:"freeTierMaxRecords,omitempty"`
@@ -51,6 +53,8 @@ type resolvedSettings struct {
 	BuilderSignupDailyLimit int           `json:"builderSignupDailyLimit"`
 	DemoSeed                bool          `json:"demoSeed"`
 	WebhookDelivery         bool          `json:"webhookDelivery"`
+	Realtime                bool          `json:"realtime"`
+	Semantic                bool          `json:"semantic"`
 	FreeTierMaxApps         int           `json:"freeTierMaxApps"`
 	FreeTierMaxUsers        int           `json:"freeTierMaxUsers"`
 	FreeTierMaxRecords      int           `json:"freeTierMaxRecords"`
@@ -172,6 +176,8 @@ func mergeSettings(c Config, o settingsOverrides) resolvedSettings {
 		BuilderSignupDailyLimit: intOr(o.BuilderSignupDailyLimit, c.BuilderSignupDailyLimit),
 		DemoSeed:                boolOr(o.DemoSeed, c.DemoSeed),
 		WebhookDelivery:         boolOr(o.WebhookDelivery, c.WebhookDelivery),
+		Realtime:                boolOr(o.Realtime, c.RealtimeStreaming),
+		Semantic:                boolOr(o.Semantic, c.SemanticSearch),
 		FreeTierMaxApps:         intOr(o.FreeTierMaxApps, c.FreeTierMaxApps),
 		FreeTierMaxUsers:        intOr(o.FreeTierMaxUsers, c.FreeTierMaxUsers),
 		FreeTierMaxRecords:      intOr(o.FreeTierMaxRecords, c.FreeTierMaxRecords),

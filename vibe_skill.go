@@ -101,10 +101,13 @@ func genericVibeSkill(baseURL string, trySandbox bool) string {
 	b.WriteString("- `POST /v1/auth/login` `{ email, password }` -> `{ token, user }`. The app owner (admin) signs in here too.\n")
 	b.WriteString("- `GET /v1/auth/verify` with the app key and bearer token -> `{ active: true, claims: { uid, appId, email, role, expiresAt, ... } }`. Reject non-200 responses.\n")
 	b.WriteString("- Social login (only if `GET /v1/auth/providers` lists a provider): full-page navigate to `/v1/auth/oauth/{provider}/start?app=<key>&redirect_uri=<yourUrl>`; the user returns to `redirect_uri?oauth_code=otc_...`; within 60s call `POST /v1/auth/oauth/exchange` `{ code }` (with the `X-M-Stash-App` header) -> `{ token, user, namespace, isNewUser }`. Never place the JWT in a URL; the `otc_` code is single-use.\n")
-	b.WriteString("- `GET|POST /v1/me/resources/{type}` and `GET|PUT|PATCH|DELETE /v1/me/resources/{type}/{slug}` — the signed-in user's PRIVATE records. `PATCH` atomically increments a numeric `data.*` field.\n")
+	b.WriteString("- `GET|POST /v1/me/resources/{type}` and `GET|PUT|PATCH|DELETE /v1/me/resources/{type}/{slug}` — the signed-in user's PRIVATE records. `PUT ?upsert=1` creates-or-replaces; `PATCH` applies one atomic `data.*`-scoped change (`increment`, or an op of `merge`/`unset`/`toggle`/`addToSet`/`pull`/`push`).\n")
+	b.WriteString("- List endpoints accept `?limit=`/`?cursor=`, `?filter=` (allow-listed ops over `data.*`), `?q=`, `?sort=`, `?count=1`, and `?include=`/`?select=`; where enabled, `?semantic=<text>` runs a scope-filtered vector search.\n")
 	b.WriteString("- `GET|POST /v1/shared/resources/{type}` and `/{type}/{slug}` — app-wide records. Reads need any signed-in user; writes need an admin session or the app secret key (`sk_`, server only).\n")
 	b.WriteString("- `GET /v1/public/shared/resources/{type}[/{slug}]` — public app-wide records, no login.\n")
-	b.WriteString("- `GET /v1/public/{username}/{type}[/{slug}]` — a user's public records on their own page.\n\n")
+	b.WriteString("- `GET /v1/public/{username}/{type}[/{slug}]` — a user's public records on their own page.\n")
+	b.WriteString("- `GET /v1/public/feed/{type}` — read-only cross-user feed of public records (no follower graphs or comments); `POST|DELETE /v1/shared/resources/{type}/{slug}/reactions/{kind}` adds/removes an idempotent reaction with a per-kind counter.\n")
+	b.WriteString("- `GET /v1/me/stream` and `GET /v1/shared/stream` — when enabled, Server-Sent Events for scope-shaped record changes (`created`/`updated`/`removed`/`reaction`). Use the client's `watch()` helper, not `EventSource`.\n\n")
 
 	b.WriteString("## A record body\n\n")
 	b.WriteString("```json\n{\n  \"slug\": \"unique-slug\",\n  \"title\": \"Human title\",\n  \"visibility\": \"private\",\n  \"data\": { \"fieldKey\": \"value\" }\n}\n```\n\n")
@@ -205,7 +208,7 @@ func vibeAppSkill(record *vibeShareRecord, baseURL string) string {
 // enforces it, so an agent's first write succeeds.
 func writeSkillRecordRules(b *strings.Builder) {
 	b.WriteString("Every create needs `slug` (3-64 lowercase letters, digits, or hyphens; unique per type), `title` (1-200 chars), and `visibility`; `data` is free-form JSON. `visibility` is REQUIRED and must be `private` (owner only), `authenticated` (any signed-in user; shared resources only), or `public` (anyone).\n\n")
-	b.WriteString("A single-record response is `{ \"data\": { \"slug\": \"...\", \"title\": \"...\", \"data\": { ... } } }`: the outer `data` is the response envelope, the inner `data` is your payload. `PUT` requires an existing record (404 otherwise) and replaces the entire payload and other writable fields, not a merge. To save a new record, `POST` to the collection; handle a concurrent 409 before retrying. `PATCH` only supports atomic increments, not general merging.\n\n")
+	b.WriteString("A single-record response is `{ \"data\": { \"slug\": \"...\", \"title\": \"...\", \"data\": { ... } } }`: the outer `data` is the response envelope, the inner `data` is your payload. `PUT` requires an existing record (404 otherwise) and replaces the entire payload and other writable fields, not a merge — add `?upsert=1` to create-or-replace instead. To save a new record, `POST` to the collection; handle a concurrent 409 before retrying. For partial changes use `PATCH` with one op: `increment` a number, or `merge`/`unset`/`toggle`/`addToSet`/`pull`/`push` a `data.*` field; it is atomic, so never read-modify-write.\n\n")
 }
 
 func writeSkillAuthentication(b *strings.Builder) {

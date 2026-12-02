@@ -71,8 +71,25 @@ type Resource struct {
 	Content     string        `bson:"content,omitempty" json:"content,omitempty"`
 	Data        bson.M        `bson:"data,omitempty" json:"data,omitempty"`
 	Visibility  string        `bson:"visibility" json:"visibility"`
-	CreatedAt   time.Time     `bson:"createdAt" json:"createdAt"`
-	UpdatedAt   time.Time     `bson:"updatedAt" json:"updatedAt"`
+	// NamespacePublic denormalizes whether the owning personal namespace is public
+	// at write time, so the cross-user public feed is a single indexed read and a
+	// record can never surface for a user who later went private without a resweep.
+	NamespacePublic bool `bson:"namespacePublic,omitempty" json:"-"`
+	// Embedding* back the optional semantic-search feature. They are populated by
+	// the embedding worker only when semantic search is enabled, and are never
+	// serialized to clients. Absent on every record otherwise.
+	Embedding      []float32  `bson:"embedding,omitempty" json:"-"`
+	EmbeddingModel string     `bson:"embeddingModel,omitempty" json:"-"`
+	EmbeddedAt     *time.Time `bson:"embeddedAt,omitempty" json:"-"`
+	CreatedAt      time.Time  `bson:"createdAt" json:"createdAt"`
+	UpdatedAt      time.Time  `bson:"updatedAt" json:"updatedAt"`
+}
+
+// resourceNamespacePublic reports whether a record written into this namespace
+// should be eligible for the cross-user public feed: only records owned by a
+// public personal namespace qualify, never app-owned shared records.
+func resourceNamespacePublic(namespace Namespace) bool {
+	return namespace.Kind == personalNamespaceKind && namespace.IsPublic
 }
 
 func newPersonalNamespace(appID, userID bson.ObjectID, username string, now time.Time) Namespace {
@@ -153,9 +170,10 @@ func newWelcomeResource(appID, namespaceID, userID bson.ObjectID, username strin
 			"- Switch visibility to **Private** to hide it.\n" +
 			"- Create more records from your dashboard.\n\n" +
 			"Everything here is yours, served straight from your own space.",
-		Visibility: publicVisibility,
-		CreatedAt:  now,
-		UpdatedAt:  now,
+		Visibility:      publicVisibility,
+		NamespacePublic: true,
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	}
 }
 
@@ -208,11 +226,73 @@ func ensureNamespaceIndexes(ctx context.Context, database *mongo.Database) error
 	if _, err := database.Collection(resourceCollectionName).Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{Keys: bson.D{{Key: "namespaceId", Value: 1}, {Key: "type", Value: 1}, {Key: "slug", Value: 1}}, Options: options.Index().SetUnique(true)},
 		{Keys: bson.D{{Key: "namespaceId", Value: 1}, {Key: "type", Value: 1}, {Key: "visibility", Value: 1}, {Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}},
-		{Keys: bson.D{{Key: "title", Value: "text"}, {Key: "summary", Value: "text"}, {Key: "content", Value: "text"}}, Options: options.Index().SetName("resources_text")},
+		// Cross-user public feed: public records whose owning personal namespace is
+		// public, scoped by app and type, newest first. namespacePublic is
+		// denormalized onto each record so the feed is a single-collection read.
+		{Keys: bson.D{{Key: "appId", Value: 1}, {Key: "type", Value: 1}, {Key: "visibility", Value: 1}, {Key: "namespacePublic", Value: 1}, {Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}},
 	}); err != nil {
 		return err
 	}
+	if err := ensureResourceTextIndex(ctx, database); err != nil {
+		return err
+	}
+	ensureResourceWildcardIndex(ctx, database)
 	return nil
+}
+
+// ensureResourceTextIndex installs the tenant-scoped compound $text index. A
+// legacy global text index (keys without a namespaceId prefix) is dropped first
+// because MongoDB permits only one text index per collection; every $text query
+// in m-stash already pins namespaceId and type equality, so the scoped index is
+// a strict speedup that never scans across tenants.
+func ensureResourceTextIndex(ctx context.Context, database *mongo.Database) error {
+	indexes := database.Collection(resourceCollectionName).Indexes()
+	specs, err := indexes.ListSpecifications(ctx)
+	if err == nil {
+		for _, spec := range specs {
+			if spec.Name != "resources_text" {
+				continue
+			}
+			if !indexSpecHasKey(spec, "namespaceId") {
+				if dropErr := indexes.DropOne(ctx, "resources_text"); dropErr != nil && !isIndexNotFoundError(dropErr) {
+					return dropErr
+				}
+			}
+			break
+		}
+	}
+	_, err = indexes.CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{
+			{Key: "namespaceId", Value: 1}, {Key: "type", Value: 1},
+			{Key: "title", Value: "text"}, {Key: "summary", Value: "text"}, {Key: "content", Value: "text"},
+		},
+		Options: options.Index().SetName("resources_text"),
+	})
+	return err
+}
+
+// ensureResourceWildcardIndex installs a MongoDB 7.0+ compound wildcard index so
+// arbitrary tenant data.* filters and ?sort= are index-backed with zero per-app
+// setup. It is best-effort: an older server that cannot build it logs a warning
+// and keeps running on collection scans, so boot never fails over this.
+func ensureResourceWildcardIndex(ctx context.Context, database *mongo.Database) {
+	_, err := database.Collection(resourceCollectionName).Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys:    bson.D{{Key: "namespaceId", Value: 1}, {Key: "type", Value: 1}, {Key: "data.$**", Value: 1}},
+		Options: options.Index().SetName("resources_data_wildcard"),
+	})
+	if err != nil {
+		log.Printf("⚠️  Compound wildcard index on resources unavailable (needs MongoDB 7.0+): %v", err)
+	}
+}
+
+// indexSpecHasKey reports whether an index specification's key document includes
+// the named field.
+func indexSpecHasKey(spec mongo.IndexSpecification, field string) bool {
+	if len(spec.KeysDocument) == 0 {
+		return false
+	}
+	_, err := spec.KeysDocument.LookupErr(field)
+	return err == nil
 }
 
 // dropLegacySingleTenantIndexes removes global unique indexes left over from the

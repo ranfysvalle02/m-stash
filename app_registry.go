@@ -52,9 +52,16 @@ type AppRecord struct {
 	ClaimedAt      *time.Time `bson:"claimedAt,omitempty" json:"claimedAt,omitempty"`
 	// Vibe is the spec a vibe-lab app was generated from. It rides along on claim,
 	// so the app keeps its starter, agent skill, and lineage after the share expires.
-	Vibe      *appVibe  `bson:"vibe,omitempty" json:"vibe,omitempty"`
-	CreatedAt time.Time `bson:"createdAt" json:"createdAt"`
-	UpdatedAt time.Time `bson:"updatedAt" json:"updatedAt"`
+	Vibe *appVibe `bson:"vibe,omitempty" json:"vibe,omitempty"`
+	// MongoURI is the owner's BYO Atlas connection string, encrypted at rest with
+	// AES-GCM; it is never serialized to any API. MongoHost and MongoVerifiedAt are
+	// the non-secret display hints the console shows. When MongoURI is set the app
+	// has "graduated" and its own cluster is reachable for export/migration.
+	MongoURI        string     `bson:"mongoUri,omitempty" json:"-"`
+	MongoHost       string     `bson:"mongoHost,omitempty" json:"mongoHost,omitempty"`
+	MongoVerifiedAt *time.Time `bson:"mongoVerifiedAt,omitempty" json:"mongoVerifiedAt,omitempty"`
+	CreatedAt       time.Time  `bson:"createdAt" json:"createdAt"`
+	UpdatedAt       time.Time  `bson:"updatedAt" json:"updatedAt"`
 }
 
 // expired reports whether a sandbox tenant has passed its lifetime. Non-sandbox

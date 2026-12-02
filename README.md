@@ -73,14 +73,18 @@ A per-app `secretKey` can be supplied to a trusted backend for shared resource m
 | `POST /v1/auth/oauth/exchange` | Trades the one-time `oauth_code` from the callback for a bearer token and browser session. |
 | `GET` / `POST` / `DELETE /v1/me/identities…` | Authenticated: list, link, and unlink social providers. Unlinking the last sign-in method is refused. |
 | `GET` / `PUT /v1/me/namespace` | Read or present the caller's personal namespace. |
-| `GET` / `POST /v1/me/resources/{type}` | List or create personal resources. List supports `?filter=`, `?q=`, and `?count=1`. |
-| `GET` / `PUT` / `PATCH` / `DELETE /v1/me/resources/{type}/{slug}` | Work with a personal resource (`PATCH` atomically increments a numeric `data.*` field). |
+| `GET` / `POST /v1/me/resources/{type}` | List or create personal resources. List supports `?filter=`, `?q=`, `?sort=`, `?include=`/`?select=`, `?count=1`, and (when enabled) `?semantic=`, all over closed allow-lists. |
+| `GET` / `PUT` / `PATCH` / `DELETE /v1/me/resources/{type}/{slug}` | Work with a personal resource. `PUT ?upsert=1` creates-or-replaces; `PATCH` applies one atomic `data.*`-scoped change (`increment`, or `merge`/`unset`/`toggle`/`addToSet`/`pull`/`push`). |
+| `GET /v1/me/stream` | Server-Sent Events stream of changes in the caller's namespace (`created`/`updated`/`removed`/`reaction`), backed by a MongoDB Change Stream. `503` when `REALTIME` is off. |
 | `GET /v1/shared/namespace` | Read shared scope metadata as an authenticated user. |
-| `GET` / `POST /v1/shared/resources/{type}` | Read shared data; writes require admin or the app's secret key (`POST`/`PUT`/`PATCH`/`DELETE` only — a secret key cannot read). List supports `?filter=`, `?q=`, and `?count=1`. |
-| `GET` / `PUT` / `PATCH` / `DELETE /v1/shared/resources/{type}/{slug}` | Work with one shared resource (`PATCH` atomically increments a numeric `data.*` field). |
+| `GET` / `POST /v1/shared/resources/{type}` | Read shared data; writes require admin or the app's secret key (`POST`/`PUT`/`PATCH`/`DELETE` only — a secret key cannot read). List supports the same query params as personal lists. |
+| `GET` / `PUT` / `PATCH` / `DELETE /v1/shared/resources/{type}/{slug}` | Work with one shared resource (same `?upsert=1` and `PATCH` verbs as personal resources). |
+| `POST` / `DELETE /v1/shared/resources/{type}/{slug}/reactions/{kind}` | Add or remove the caller's idempotent reaction to a visible record; maintains a transactional per-kind counter. The only cross-user write — no follower graph, no comments. |
+| `GET /v1/shared/stream` | SSE stream of shared-scope changes, shaped to exactly what the viewer may see (an update out of view arrives as `removed`). `503` when `REALTIME` is off. |
 | `GET` / `POST /v1/shared/webhooks`, `DELETE /v1/shared/webhooks/{id}` | Admin-only: register, list, and remove HMAC-signed outbox event webhooks. |
 | `GET /v1/public/{username}/{type}/{slug}` | Read one public personal resource. |
 | `GET /v1/public/shared/resources/{type}/{slug}` | Read one public shared resource. |
+| `GET /v1/public/feed/{type}` | Anonymous, read-only, newest-first feed of public records in public personal namespaces, each stamped with its author. A cross-user read only. |
 | `POST /v1/try` | Start a blank live sandbox (when `TRY_SANDBOX=on`). Returns a publishable key, an expiry, and a one-time claim token. |
 | `POST /v1/builder/auth/signup` | Self-serve builder account (when `BUILDER_SIGNUP=open`). Returns a session on the free plan. |
 | `GET /mstash.js` | The zero-dependency client (browsers and Node 18+), importable from any origin: `import { createClient } from "https://<deployment>/mstash.js"`. Supports `persist: "session" \| "local"` and `subscribe(listener)` for React/Vue state. |
@@ -91,6 +95,8 @@ A per-app `secretKey` can be supplied to a trusted backend for shared resource m
 | `GET /v1/auth/oauth/{provider}/start?console=1&next=/console…` | Builder console social login (GitHub/Google). Uses the same registered callback; new accounts follow `BUILDER_SIGNUP` and its daily cap, and an existing password builder is never adopted. Finish with `POST /v1/builder/auth/oauth/exchange { code }`. |
 | `GET` / `PUT /v1/builder/apps/{id}/owner` | List or set an owned app's owner login (its in-app admin). Replaces a vibe sandbox's generated owner, resets an existing owner's password, or adds one. A replaced or reset login stops working at once: its sessions are revoked and admin, builder, and operator bearer tokens issued before the change are refused. |
 | `POST /v1/builder/apps/claim` | Keep a sandbox as a live app. Needs a builder session and the sandbox's claim token; the `pk_` and all data stay, and a new secret key is returned once. |
+| `GET /v1/builder/apps/{id}/export` | Owner-only: download a portable JSONL bundle of the app's namespaces, records, memberships, and reactions (canonical MongoDB Extended JSON). Your data is always yours. |
+| `GET` / `PUT` / `DELETE /v1/builder/apps/{id}/mongo`, `POST …/mongo/migrate` | Owner-only "graduate to Atlas": connect a BYO Atlas connection string (verified, then encrypted at rest and never echoed back), read its status, or copy the app's data into your own cluster (upsert by `_id`). |
 
 Social login is optional. When GitHub or Google credentials are set, `/login` and `/signup` offer those providers. Send the browser to `/v1/auth/oauth/{provider}/start`; the user comes back to `redirect_uri?oauth_code=otc_…`, and the app exchanges that code within 60 seconds. The code is single-use, the JWT never travels in a URL, and `redirect_uri` must be this deployment's origin or an allowed origin. Client secrets stay in environment variables. The security model is written up in [blog-auth.md](blog-auth.md).
 
@@ -128,6 +134,17 @@ Every app card in `/console` has a **Build kit** button (`GET /v1/builder/apps/{
 
 Vibe shares download the same kit from their share link.
 
+## MongoDB-native power, same un-leakable ownership
+
+These capabilities lean on MongoDB engines directly — no extra services — and every one stays bound to the ownership model: the scope filter is the API's identity, never a rule the developer has to remember. They are additive and toggle-gated, so an existing deployment behaves identically until you turn them on. There is a timed [5-minute demo script](demo.md).
+
+- **Richer reads, still only narrowing scope.** List endpoints accept `?filter=` (a closed allow-list of operators over `data.*`), `?q=` text search, `?sort=`, `?include=`/`?select=` projection, `?count=1`, and keyset `?cursor=` paging. There is no raw query language, and the owner filter is always applied first.
+- **Deeper writes, still race-free.** `PUT ?upsert=1` creates-or-replaces atomically, and `PATCH` carries a closed verb set — `increment`, `merge`, `unset`, `toggle`, `addToSet`, `pull`, and a capped `push` — all scoped to `data.*` and compiled server-side, so a caller can never inject an operator or touch a system field.
+- **Realtime over Change Streams (`REALTIME`).** `/v1/me/stream` and `/v1/shared/stream` fan one deployment-wide MongoDB Change Stream out over Server-Sent Events — no Redis, no second service. Events are shaped to exactly what the viewer may see; a record that leaves your view arrives as `removed` rather than going stale.
+- **Feeds and reactions — a proof point, not a social network.** `GET /v1/public/feed/{type}` is a read-only, cross-user projection of public records whose namespace is public; a reaction is a transactional counter with a unique index making it idempotent. Each user still only ever writes their own records — no follower graph, no cross-user writes, no third scope.
+- **Scoped semantic memory (`SEMANTIC`).** `?semantic=` runs Atlas Vector Search with a **mandatory pre-filter that is the API's identity**, so the classic multi-tenant AI bug — leaking another user's vectors — is impossible by construction. Embeddings backfill from the same transactional outbox that powers webhooks.
+- **A funnel into Atlas.** Every owned app can download a portable JSONL **export** (your data is always yours) and **graduate to its own Atlas cluster** in place: paste a connection string, which is verified, encrypted at rest with no new key infrastructure, and used to copy your data into your own cluster — same publishable key, same frontend, zero lock-in.
+
 ## Tutorials and building in the open
 
 `/tutorials` walks people from zero to shipped: their first app in five minutes, login and private data on any web page, public profiles and counters, a backend with the secret key, and building with an AI agent. Every snippet is stamped with the deployment's own origin and runs as pasted. The tutorials are Markdown files in [tutorials/](tutorials) (frontmatter: `title`, `summary`, `minutes`, `level`, `order`), embedded at build time, so adding one is a docs-only pull request.
@@ -162,6 +179,9 @@ Every m-stash app is either a **sandbox** (no owner, expires, tight limits, carr
 | `DEMO_DATA` | No | Seeds a storytelling public demo into `/public` on boot. Default `on`; set `off` for a clean deployment. |
 | `GEMINI_API_KEY` | No | Adds AI-authored specs to the `/vibe` lab (AI sketches an m-stash backend from an app idea). The lab's recipes and blueprints work without it; the lab is closed only when this is blank **and** `TRY_SANDBOX=off`. |
 | `GEMINI_MODEL` | No | Model for the vibe lab. Defaults to `gemini-3.5-flash-lite`. |
+| `REALTIME` | No | Serve the `/v1/me/stream` and `/v1/shared/stream` Change Stream SSE endpoints. Defaults to `on`; can be toggled live in `/admin`. With it off, the endpoints return `503` and nothing else changes. |
+| `SEMANTIC` | No | Enable `?semantic=` vector search on list endpoints (Atlas Vector Search with a mandatory scope pre-filter). Needs `GEMINI_API_KEY` and an Atlas vector index; defaults to `off` and degrades to a clean `400` when unavailable. Toggleable in `/admin`. |
+| `GEMINI_EMBED_MODEL` | No | Embedding model used to backfill record vectors for semantic search. Defaults to `text-embedding-004`. |
 | `VIBE_DAILY_LIMIT` | No | Global daily cap on model generations (plus a per-IP limit). Past the cap, or whenever the model fails, the lab answers from built-in blueprints. Defaults to `500`. |
 | `VIBE_SHARE_TTL` | No | How long a vibe's share link, live demo, and `.zip` starter stay available before MongoDB expires them. Defaults to `72h`; capped at `120h` (5 days). |
 | `PUBLIC_STATS` | No | Publish aggregate build-in-the-open counts at `GET /v1/stats` and on the landing page. Counts only, never names or data. Defaults to `on`; can be toggled live in `/admin`. |
@@ -200,8 +220,8 @@ The production UI is embedded in the Go binary, so the Go build consumes `fronte
 
 | Command | What it covers |
 | --- | --- |
-| `make test` | Go unit tests: validation, prompts, skills, tutorials, stats cache, token rules. No database needed. |
+| `make test` | Go unit tests: validation, prompts, skills, tutorials, stats cache, token rules, the query/filter allow-list, the `PATCH` verb compiler, the SSE scope filter, and tenant-URI encryption. No database needed. |
 | `make test-ui` | Frontend unit tests (Vitest): keep links and claim-token handling, console sign-in return, link routing. |
-| `make test-integration` | The real HTTP handler against a real MongoDB replica set: builder social sign-in, keeping a sandbox, owner login reset, token revocation, deleted-builder recovery, the vibe ledger and funnel, build-kit privacy, secret-key write-only, public stats. Starts a throwaway replica set in Docker, or uses `MSTASH_TEST_MONGO_URI`. |
+| `make test-integration` | The real HTTP handler against a real MongoDB replica set: builder social sign-in, keeping a sandbox, owner login reset, token revocation, deleted-builder recovery, the vibe ledger and funnel, build-kit privacy, secret-key write-only, public stats, `?upsert=1` and the extended `PATCH` verbs, list query params, the public feed, idempotent reactions, and owner-scoped export privacy. Starts a throwaway replica set in Docker, or uses `MSTASH_TEST_MONGO_URI`. |
 
 Integration tests skip themselves when `MSTASH_TEST_MONGO_URI` is unset, so `go test ./...` stays offline. CI starts a replica set and runs all three on every push.

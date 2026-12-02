@@ -57,8 +57,12 @@ type resourcePreview struct {
 	Title      string        `bson:"title" json:"title"`
 	Summary    string        `bson:"summary,omitempty" json:"summary,omitempty"`
 	Visibility string        `bson:"visibility" json:"visibility"`
-	CreatedAt  time.Time     `bson:"createdAt" json:"createdAt"`
-	UpdatedAt  time.Time     `bson:"updatedAt" json:"updatedAt"`
+	// Data and Content are projected only when a caller opts in with ?include= or
+	// ?select=; both are omitempty so default list responses stay byte-identical.
+	Data      bson.M    `bson:"data,omitempty" json:"data,omitempty"`
+	Content   string    `bson:"content,omitempty" json:"content,omitempty"`
+	CreatedAt time.Time `bson:"createdAt" json:"createdAt"`
+	UpdatedAt time.Time `bson:"updatedAt" json:"updatedAt"`
 }
 
 type publicNamespace struct {
@@ -69,13 +73,16 @@ type publicNamespace struct {
 }
 
 type publicResourcePreview struct {
-	ID        bson.ObjectID `bson:"_id" json:"-"`
-	Type      string        `bson:"type" json:"type"`
-	Slug      string        `bson:"slug" json:"slug"`
-	Title     string        `bson:"title" json:"title"`
-	Summary   string        `bson:"summary,omitempty" json:"summary,omitempty"`
-	CreatedAt time.Time     `bson:"createdAt" json:"createdAt"`
-	UpdatedAt time.Time     `bson:"updatedAt" json:"updatedAt"`
+	ID      bson.ObjectID `bson:"_id" json:"-"`
+	Type    string        `bson:"type" json:"type"`
+	Slug    string        `bson:"slug" json:"slug"`
+	Title   string        `bson:"title" json:"title"`
+	Summary string        `bson:"summary,omitempty" json:"summary,omitempty"`
+	// Data and Content appear only when a caller opts in with ?include= / ?select=.
+	Data      bson.M    `bson:"data,omitempty" json:"data,omitempty"`
+	Content   string    `bson:"content,omitempty" json:"content,omitempty"`
+	CreatedAt time.Time `bson:"createdAt" json:"createdAt"`
+	UpdatedAt time.Time `bson:"updatedAt" json:"updatedAt"`
 }
 
 type publicResource struct {
@@ -315,6 +322,7 @@ func (app *application) handleMeNamespace(w http.ResponseWriter, r *http.Request
 			"isPublic":    input.IsPublic,
 			"updatedAt":   time.Now().UTC(),
 		}
+		visibilityChanged := namespace.IsPublic != input.IsPublic
 		result, err := app.executeMutationWithOutbox(ctx, claims, namespaceCollectionName, "updateOne", func(transactionContext context.Context) (mutationOutcome, error) {
 			updateResult, err := app.database.Collection(namespaceCollectionName).UpdateOne(transactionContext, bson.M{"_id": namespace.ID, "ownerId": namespace.OwnerID}, bson.M{"$set": payload})
 			if err != nil {
@@ -322,6 +330,19 @@ func (app *application) handleMeNamespace(w http.ResponseWriter, r *http.Request
 			}
 			if updateResult.MatchedCount == 0 {
 				return mutationOutcome{}, mongo.ErrNoDocuments
+			}
+			// Keep the denormalized feed-eligibility flag on this user's records in
+			// sync so flipping the space public/private adds or removes them from
+			// the cross-user feed without a background resweep.
+			if visibilityChanged {
+				feedEligible := namespace.Kind == personalNamespaceKind && input.IsPublic
+				if _, err := app.database.Collection(resourceCollectionName).UpdateMany(
+					transactionContext,
+					bson.M{"namespaceId": namespace.ID},
+					bson.M{"$set": bson.M{"namespacePublic": feedEligible}},
+				); err != nil {
+					return mutationOutcome{}, err
+				}
 			}
 			for key, value := range payload {
 				namespaceValue, _ := value.(string)
@@ -403,6 +424,11 @@ func (app *application) handleSharedNamespace(w http.ResponseWriter, r *http.Req
 }
 
 func (app *application) handleSharedResources(w http.ResponseWriter, r *http.Request, claims *Claims) {
+	// Reactions are a sub-resource of a shared record: {type}/{slug}/reactions/{kind}.
+	if segments := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/shared/resources/"), "/"), "/"); len(segments) == 4 && segments[2] == "reactions" {
+		app.handleSharedReaction(w, r, claims, segments[0], segments[1], segments[3])
+		return
+	}
 	typeName, slug, ok := parseResourcePath(r.URL.Path, "/v1/shared/resources/")
 	if !ok {
 		writeError(w, http.StatusNotFound, "Resource not found")
@@ -468,6 +494,24 @@ func (app *application) handleResourceCollection(w http.ResponseWriter, r *http.
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		sortSpec, customSort, err := parseResourceSort(r)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		projection, err := resourceListProjection(r, resourcePreviewProjection())
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if semantic := strings.TrimSpace(r.URL.Query().Get("semantic")); semantic != "" {
+			if len(semantic) > maxSearchQueryLength {
+				writeError(w, http.StatusBadRequest, "semantic must be 200 characters or fewer")
+				return
+			}
+			app.writeSemanticResourceSearch(w, r, namespace, typeName, access.VisibilityFilter, userFilter, projection, semantic, limit)
+			return
+		}
 		scoped := mergeResourceFilter(baseFilter, userFilter)
 		if query != "" {
 			scoped = mergeResourceFilter(scoped, bson.M{"$text": bson.M{"$search": query}})
@@ -482,7 +526,11 @@ func (app *application) handleResourceCollection(w http.ResponseWriter, r *http.
 			return
 		}
 		if query != "" {
-			app.writeResourceSearch(w, r, scoped, limit)
+			app.writeResourceSearch(w, r, scoped, projection, limit)
+			return
+		}
+		if customSort {
+			app.writeRankedResourcePage(w, r, scoped, projection, sortSpec, limit)
 			return
 		}
 		listFilter := scoped
@@ -497,9 +545,7 @@ func (app *application) handleResourceCollection(w http.ResponseWriter, r *http.
 		mongoCursor, err := app.database.Collection(resourceCollectionName).Find(
 			r.Context(),
 			listFilter,
-			options.Find().SetSort(bson.D{{Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}).SetLimit(int64(limit+1)).SetProjection(bson.M{
-				"_id": 1, "type": 1, "slug": 1, "title": 1, "summary": 1, "visibility": 1, "createdAt": 1, "updatedAt": 1,
-			}),
+			options.Find().SetSort(bson.D{{Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}).SetLimit(int64(limit+1)).SetProjection(projection),
 		)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "Could not load resources")
@@ -541,19 +587,20 @@ func (app *application) handleResourceCollection(w http.ResponseWriter, r *http.
 		}
 		now := time.Now().UTC()
 		resource := Resource{
-			ID:          bson.NewObjectID(),
-			AppID:       namespace.AppID,
-			NamespaceID: namespace.ID,
-			CreatorID:   creatorID,
-			Type:        typeName,
-			Slug:        input.Slug,
-			Title:       input.Title,
-			Summary:     input.Summary,
-			Content:     input.Content,
-			Data:        input.Data,
-			Visibility:  input.Visibility,
-			CreatedAt:   now,
-			UpdatedAt:   now,
+			ID:              bson.NewObjectID(),
+			AppID:           namespace.AppID,
+			NamespaceID:     namespace.ID,
+			CreatorID:       creatorID,
+			Type:            typeName,
+			Slug:            input.Slug,
+			Title:           input.Title,
+			Summary:         input.Summary,
+			Content:         input.Content,
+			Data:            input.Data,
+			Visibility:      input.Visibility,
+			NamespacePublic: resourceNamespacePublic(namespace),
+			CreatedAt:       now,
+			UpdatedAt:       now,
 		}
 		_, err = app.executeMutationWithOutbox(r.Context(), claims, resourceCollectionName, "insertOne", func(transactionContext context.Context) (mutationOutcome, error) {
 			if _, err := app.database.Collection(resourceCollectionName).InsertOne(transactionContext, resource); err != nil {
@@ -624,6 +671,10 @@ func (app *application) handleResourceDocument(w http.ResponseWriter, r *http.Re
 			"title": input.Title, "summary": input.Summary, "content": input.Content,
 			"data": input.Data, "visibility": input.Visibility, "updatedAt": time.Now().UTC(),
 		}
+		if upsertRequested(r) {
+			app.upsertResourceDocument(w, r, claims, namespace, filter, payload, input)
+			return
+		}
 		result, err := app.executeMutationWithOutbox(r.Context(), claims, resourceCollectionName, "updateOne", func(transactionContext context.Context) (mutationOutcome, error) {
 			updateResult, err := app.database.Collection(resourceCollectionName).UpdateOne(transactionContext, filter, bson.M{"$set": payload})
 			if err != nil {
@@ -688,17 +739,16 @@ func (app *application) handleResourceDocument(w http.ResponseWriter, r *http.Re
 			writeError(w, http.StatusForbidden, "Only administrators can write shared resources")
 			return
 		}
-		var input resourceIncrementInput
+		var input resourcePatchInput
 		if !decodeJSONBody(w, r, &input, false) {
 			return
 		}
-		field, delta, err := input.normalizeAndValidate()
+		update, action, isIncrement, err := input.compile()
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		update := bson.M{"$inc": bson.M{field: delta}, "$set": bson.M{"updatedAt": time.Now().UTC()}}
-		result, err := app.executeMutationWithOutbox(r.Context(), claims, resourceCollectionName, "increment", func(transactionContext context.Context) (mutationOutcome, error) {
+		result, err := app.executeMutationWithOutbox(r.Context(), claims, resourceCollectionName, action, func(transactionContext context.Context) (mutationOutcome, error) {
 			var resource Resource
 			if err := app.database.Collection(resourceCollectionName).FindOneAndUpdate(
 				transactionContext, filter, update,
@@ -707,10 +757,10 @@ func (app *application) handleResourceDocument(w http.ResponseWriter, r *http.Re
 				return mutationOutcome{}, err
 			}
 			return mutationOutcome{Result: resource, Event: &mutationEvent{
-				Type:        mutationEventType(resourceCollectionName, "increment"),
+				Type:        mutationEventType(resourceCollectionName, action),
 				ResourceID:  resource.ID.Hex(),
 				NamespaceID: namespace.ID.Hex(),
-				Data:        bson.M{"field": field, "by": delta},
+				Data:        patchEventData(action, &input),
 			}}, nil
 		})
 		if err != nil {
@@ -718,15 +768,15 @@ func (app *application) handleResourceDocument(w http.ResponseWriter, r *http.Re
 				writeError(w, http.StatusNotFound, "Resource not found")
 				return
 			}
-			if isNonNumericIncrementError(err) {
+			if isIncrement && isNonNumericIncrementError(err) {
 				writeError(w, http.StatusConflict, "Field is not numeric and cannot be incremented")
 				return
 			}
 			writeError(w, http.StatusInternalServerError, "Could not update resource")
 			return
 		}
-		// A secret key is write-only: returning the updated document would let an
-		// increment (even by 0) read any shared record, so service callers get no body.
+		// A secret key is write-only: returning the updated document would let any
+		// patch (even a no-op) read a shared record back, so service callers get no body.
 		if claims.Role == sharedServiceRole {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -736,6 +786,66 @@ func (app *application) handleResourceDocument(w http.ResponseWriter, r *http.Re
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
 	}
+}
+
+// upsertResourceDocument implements PUT ?upsert=1: update the record if it
+// exists, otherwise create it at the path slug, in one atomic operation. The
+// per-namespace count quota is enforced only when the record does not yet exist
+// (the size quota was already enforced by the caller), and namespaceId/type/slug
+// are seeded from the filter on insert, so this path can never bypass ownership
+// scoping or quotas. A duplicate-key error from a concurrent insert maps to 409.
+func (app *application) upsertResourceDocument(w http.ResponseWriter, r *http.Request, claims *Claims, namespace Namespace, filter, payload bson.M, input resourceInput) {
+	ctx := r.Context()
+	collection := app.database.Collection(resourceCollectionName)
+	existing, err := collection.CountDocuments(ctx, filter)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "Could not verify storage capacity")
+		return
+	}
+	if existing == 0 {
+		if status, message := app.enforceAppResourceWrite(ctx, namespace, &input, true); status != 0 {
+			writeError(w, status, message)
+			return
+		}
+	}
+	creatorID, err := creatorIDForClaims(claims)
+	if err != nil {
+		writeError(w, http.StatusForbidden, "Invalid authenticated user")
+		return
+	}
+	now := time.Now().UTC()
+	setOnInsert := bson.M{
+		"_id":             bson.NewObjectID(),
+		"appId":           namespace.AppID,
+		"creatorId":       creatorID,
+		"createdAt":       now,
+		"namespacePublic": resourceNamespacePublic(namespace),
+	}
+	update := bson.M{"$set": payload, "$setOnInsert": setOnInsert}
+	result, err := app.executeMutationWithOutbox(ctx, claims, resourceCollectionName, "upsert", func(transactionContext context.Context) (mutationOutcome, error) {
+		var resource Resource
+		if err := collection.FindOneAndUpdate(
+			transactionContext, filter, update,
+			options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After),
+		).Decode(&resource); err != nil {
+			return mutationOutcome{}, err
+		}
+		return mutationOutcome{Result: resource, Event: &mutationEvent{
+			Type:        mutationEventType(resourceCollectionName, "upsert"),
+			ResourceID:  resource.ID.Hex(),
+			NamespaceID: namespace.ID.Hex(),
+			Data:        bson.M{"changedFields": fieldNames(payload)},
+		}}, nil
+	})
+	if err != nil {
+		if mongo.IsDuplicateKeyError(err) {
+			writeError(w, http.StatusConflict, "A concurrent write created this resource; retry")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "Could not save resource")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": result})
 }
 
 func creatorIDForClaims(claims *Claims) (bson.ObjectID, error) {
@@ -845,21 +955,61 @@ func (app *application) handlePublicResourceCollection(w http.ResponseWriter, r 
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	filter := bson.M{"namespaceId": namespace.ID, "type": typeName, "visibility": publicVisibility}
+	userFilter, err := parseResourceFilterParam(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	query, err := parseResourceSearchQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	sortSpec, customSort, err := parseResourceSort(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	projection, err := resourceListProjection(r, publicResourcePreviewProjection())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	baseFilter := bson.M{"namespaceId": namespace.ID, "type": typeName, "visibility": publicVisibility}
+	scoped := mergeResourceFilter(baseFilter, userFilter)
+	if query != "" {
+		scoped = mergeResourceFilter(scoped, bson.M{"$text": bson.M{"$search": query}})
+	}
+	if resourceCountRequested(r) {
+		total, err := app.database.Collection(resourceCollectionName).CountDocuments(r.Context(), scoped)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Could not count public resources")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"count": total}})
+		return
+	}
+	if query != "" {
+		app.writePublicResourceSearch(w, r, scoped, projection, limit)
+		return
+	}
+	if customSort {
+		app.writePublicRankedResourcePage(w, r, scoped, projection, sortSpec, limit)
+		return
+	}
+	listFilter := scoped
 	if cursor != nil {
 		cursorFilter, err := resourceCursorFilter(cursor)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "cursor is invalid")
 			return
 		}
-		filter["$or"] = cursorFilter["$or"]
+		listFilter = mergeResourceFilter(scoped, bson.M{"$or": cursorFilter["$or"]})
 	}
 	cursorResult, err := app.database.Collection(resourceCollectionName).Find(
 		r.Context(),
-		filter,
-		options.Find().SetSort(bson.D{{Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}).SetLimit(int64(limit+1)).SetProjection(bson.M{
-			"type": 1, "slug": 1, "title": 1, "summary": 1, "createdAt": 1, "updatedAt": 1,
-		}),
+		listFilter,
+		options.Find().SetSort(bson.D{{Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}).SetLimit(int64(limit+1)).SetProjection(projection),
 	)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Could not load public resources")

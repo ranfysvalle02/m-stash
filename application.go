@@ -32,6 +32,15 @@ type application struct {
 	settings *runtimeSettingsStore
 	// webhooks drains the outbox; it can be toggled on and off at runtime.
 	webhooks *webhookController
+	// realtime fans a single resources Change Stream out to SSE subscribers on
+	// /v1/me/stream and /v1/shared/stream. Nil in unit tests (no database).
+	realtime *realtimeHub
+	// embeddings backfills record vectors for semantic search; it no-ops unless
+	// semantic search and an embedding key are both configured. Nil in unit tests.
+	embeddings *embeddingWorker
+	// tenantClients pools one connection per app that has graduated to its own
+	// BYO Atlas cluster, for export and migration.
+	tenantClients *tenantClientCache
 	// sweeper purges expired sandbox tenants and runs unconditionally so runtime
 	// toggles and operator tinker sandboxes are always swept.
 	sweeper *sandboxSweeper
@@ -47,12 +56,13 @@ type application struct {
 
 func newApplication(appConfig Config, database *mongo.Database, client *mongo.Client) *application {
 	app := &application{
-		config:      appConfig,
-		database:    database,
-		mongoClient: client,
-		metrics:     newMetricsRegistry(),
-		logger:      slog.New(slog.NewJSONHandler(os.Stdout, nil)),
-		appCache:    newAppKeyCache(30 * time.Second),
+		config:        appConfig,
+		database:      database,
+		mongoClient:   client,
+		metrics:       newMetricsRegistry(),
+		logger:        slog.New(slog.NewJSONHandler(os.Stdout, nil)),
+		appCache:      newAppKeyCache(30 * time.Second),
+		tenantClients: newTenantClientCache(),
 	}
 	app.oauthAdapters = newOAuthAdapters(appConfig)
 	// The live settings overlay needs a database; unit tests pass nil and fall
@@ -102,7 +112,9 @@ func (app *application) Handler(rateLimiter *authRateLimiter) http.Handler {
 	mux.HandleFunc("/v1/me/identities/", app.resolveApp(app.corsMiddleware(app.authenticate(app.handleMeIdentityActions))))
 	mux.HandleFunc("/v1/me/namespace", app.resolveApp(app.corsMiddleware(app.authenticate(app.handleMeNamespace))))
 	mux.HandleFunc("/v1/me/resources/", app.resolveApp(app.corsMiddleware(app.authenticate(app.handleMeResources))))
+	mux.HandleFunc("/v1/me/stream", app.resolveApp(app.corsMiddleware(app.authenticate(app.handleMeStream))))
 	mux.HandleFunc("/v1/shared/namespace", app.resolveApp(app.corsMiddleware(app.authenticate(app.handleSharedNamespace))))
+	mux.HandleFunc("/v1/shared/stream", app.resolveApp(app.corsMiddleware(app.authenticate(app.handleSharedStream))))
 	mux.HandleFunc("/v1/shared/resources/", app.resolveApp(app.corsMiddleware(app.authenticateSharedResource(app.handleSharedResources))))
 	mux.HandleFunc("/v1/shared/webhooks", app.resolveApp(app.corsMiddleware(app.authenticateSharedResource(app.handleSharedWebhooks))))
 	mux.HandleFunc("/v1/shared/webhooks/", app.resolveApp(app.corsMiddleware(app.authenticateSharedResource(app.handleSharedWebhooks))))
@@ -119,6 +131,7 @@ func (app *application) Handler(rateLimiter *authRateLimiter) http.Handler {
 	mux.HandleFunc("/v1/vibe/", app.corsMiddleware(app.handleVibeShare))
 	mux.HandleFunc("/v1/try", app.corsMiddleware(app.rateLimitMiddleware(app.tryLimiter, "try-sandbox", app.handleTry)))
 	mux.HandleFunc("/v1/public/shared/resources/", app.resolveApp(app.corsMiddleware(app.handlePublicSharedResources)))
+	mux.HandleFunc("/v1/public/feed/", app.resolveApp(app.corsMiddleware(app.handlePublicFeed)))
 	mux.HandleFunc("/v1/public/", app.resolveApp(app.corsMiddleware(app.handlePublicNamespace)))
 	mux.HandleFunc("/metrics", app.handleMetrics)
 	mux.HandleFunc("/healthz", app.handleHealth)
@@ -164,6 +177,34 @@ func (app *application) handleServiceManifest(w http.ResponseWriter, r *http.Req
 			"eventOutbox": map[string]any{
 				"delivery":      "transactional-outbox",
 				"schemaVersion": outboxSchemaVersion,
+			},
+			// realtime streams scope-shaped record changes over Server-Sent Events,
+			// fed by a MongoDB Change Stream. Off unless the deployment enables it.
+			"realtime": map[string]any{
+				"enabled":   settings.Realtime,
+				"transport": "server-sent-events",
+				"mine":      "/v1/me/stream",
+				"shared":    "/v1/shared/stream",
+				"events":    []string{"created", "updated", "removed", "reaction"},
+				"backedBy":  "mongodb-change-streams",
+			},
+			// semanticSearch adds a ?semantic= vector query to the scoped list
+			// endpoints, backed by Atlas Vector Search with a mandatory scope
+			// pre-filter. Off unless embeddings and Atlas are configured.
+			"semanticSearch": map[string]any{
+				"enabled":   settings.Semantic,
+				"parameter": "semantic",
+				"mine":      "/v1/me/resources/{type}?semantic=",
+				"shared":    "/v1/shared/resources/{type}?semantic=",
+				"backedBy":  "atlas-vector-search",
+			},
+			// feed is a read-only public projection; reactions are the only
+			// cross-user write, idempotent and counter-backed. No follower graphs,
+			// comments, or a third scope — a proof point, not a social network.
+			"feed": map[string]any{
+				"endpoint":  "/v1/public/feed/{type}",
+				"reactions": "/v1/shared/resources/{type}/{slug}/reactions/{kind}",
+				"readOnly":  true,
 			},
 			"metrics": map[string]any{
 				"enabled":  app.config.MetricsToken != "",

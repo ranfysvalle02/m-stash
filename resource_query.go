@@ -218,6 +218,141 @@ func resourceCountRequested(r *http.Request) bool {
 	return false
 }
 
+// splitCSV trims a comma-separated query value into its non-empty parts.
+func splitCSV(raw string) []string {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+// parseResourceSort compiles the optional ?sort= parameter into a Mongo sort
+// document. A leading '-' means descending; the field is restricted to the same
+// allowlist as the filter compiler (data.* plus slug/visibility/createdAt/
+// updatedAt), and `_id` is always appended as a deterministic tiebreaker. The
+// bool return reports whether a custom sort was requested at all, so the default
+// createdAt-keyset pagination path is left untouched when it is absent.
+func parseResourceSort(r *http.Request) (bson.D, bool, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get("sort"))
+	if raw == "" {
+		return nil, false, nil
+	}
+	direction := 1
+	field := raw
+	switch {
+	case strings.HasPrefix(raw, "-"):
+		direction = -1
+		field = strings.TrimSpace(raw[1:])
+	case strings.HasPrefix(raw, "+"):
+		field = strings.TrimSpace(raw[1:])
+	}
+	if err := validateFilterField(field); err != nil {
+		return nil, false, errors.New("sort field is not sortable: " + field)
+	}
+	return bson.D{{Key: field, Value: direction}, {Key: "_id", Value: direction}}, true, nil
+}
+
+// resourceListProjection extends a base preview projection with record payload
+// when the caller opts in: `?include=data` (or `content`) returns the whole
+// field, and `?select=data.a,data.b` returns only those `data.*` subfields. With
+// neither param the projection is exactly the lightweight preview, so default
+// responses are unchanged.
+func resourceListProjection(r *http.Request, base bson.M) (bson.M, error) {
+	projection := bson.M{}
+	for key, value := range base {
+		projection[key] = value
+	}
+	for _, item := range splitCSV(r.URL.Query().Get("include")) {
+		switch strings.ToLower(item) {
+		case "data":
+			projection["data"] = 1
+		case "content":
+			projection["content"] = 1
+		default:
+			return nil, errors.New("include supports only data and content")
+		}
+	}
+	for _, path := range splitCSV(r.URL.Query().Get("select")) {
+		if err := validateIncrementFieldPath(path); err != nil {
+			return nil, errors.New("select supports only data.* field paths")
+		}
+		projection[path] = 1
+	}
+	return projection, nil
+}
+
+// writePublicResourceSearch runs a scoped $text search for the public endpoints,
+// returning the public preview shape (no internal id, no visibility) plus the
+// relevance score. It mirrors writeResourceSearch but never widens the projection.
+func (app *application) writePublicResourceSearch(w http.ResponseWriter, r *http.Request, filter, projection bson.M, limit int) {
+	projection["score"] = bson.M{"$meta": "textScore"}
+	findOptions := options.Find().
+		SetSort(bson.D{{Key: "score", Value: bson.M{"$meta": "textScore"}}}).
+		SetLimit(int64(limit)).
+		SetProjection(projection)
+	mongoCursor, err := app.database.Collection(resourceCollectionName).Find(r.Context(), filter, findOptions)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Could not search resources")
+		return
+	}
+	defer mongoCursor.Close(r.Context())
+	type publicSearchResult struct {
+		publicResourcePreview `bson:",inline"`
+		Score                 float64 `bson:"score" json:"score"`
+	}
+	results := make([]publicSearchResult, 0)
+	if err := mongoCursor.All(r.Context(), &results); err != nil {
+		writeError(w, http.StatusInternalServerError, "Could not decode search results")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": results, "page": map[string]any{"limit": limit}})
+}
+
+// writeRankedResourcePage returns a single ranked page for a custom ?sort= on
+// the me/shared endpoints. A ranked read is top-N by design (leaderboards,
+// rankings), so it returns up to `limit` rows and a null nextCursor rather than
+// a keyset cursor, leaving the default createdAt pagination path untouched.
+func (app *application) writeRankedResourcePage(w http.ResponseWriter, r *http.Request, filter, projection bson.M, sortSpec bson.D, limit int) {
+	mongoCursor, err := app.database.Collection(resourceCollectionName).Find(
+		r.Context(), filter,
+		options.Find().SetSort(sortSpec).SetLimit(int64(limit)).SetProjection(projection),
+	)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Could not load resources")
+		return
+	}
+	defer mongoCursor.Close(r.Context())
+	resources := make([]resourcePreview, 0)
+	if err := mongoCursor.All(r.Context(), &resources); err != nil {
+		writeError(w, http.StatusInternalServerError, "Could not decode resources")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": resources, "page": map[string]any{"limit": limit, "nextCursor": nil}})
+}
+
+// writePublicRankedResourcePage is writeRankedResourcePage for the public shape.
+func (app *application) writePublicRankedResourcePage(w http.ResponseWriter, r *http.Request, filter, projection bson.M, sortSpec bson.D, limit int) {
+	mongoCursor, err := app.database.Collection(resourceCollectionName).Find(
+		r.Context(), filter,
+		options.Find().SetSort(sortSpec).SetLimit(int64(limit)).SetProjection(projection),
+	)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Could not load public resources")
+		return
+	}
+	defer mongoCursor.Close(r.Context())
+	resources := make([]publicResourcePreview, 0)
+	if err := mongoCursor.All(r.Context(), &resources); err != nil {
+		writeError(w, http.StatusInternalServerError, "Could not decode public resources")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": resources, "page": map[string]any{"limit": limit, "nextCursor": nil}})
+}
+
 // mergeResourceFilter ANDs an extra predicate onto the base scope so a caller filter can only narrow results.
 func mergeResourceFilter(base, extra bson.M) bson.M {
 	if len(extra) == 0 {
@@ -226,14 +361,30 @@ func mergeResourceFilter(base, extra bson.M) bson.M {
 	return bson.M{"$and": bson.A{base, extra}}
 }
 
-func (app *application) writeResourceSearch(w http.ResponseWriter, r *http.Request, filter bson.M, limit int) {
+// resourcePreviewProjection is the default lightweight list projection for the
+// authenticated me/shared endpoints.
+func resourcePreviewProjection() bson.M {
+	return bson.M{
+		"_id": 1, "type": 1, "slug": 1, "title": 1, "summary": 1, "visibility": 1,
+		"createdAt": 1, "updatedAt": 1,
+	}
+}
+
+// publicResourcePreviewProjection is the default list projection for the public
+// endpoints. It never exposes the internal id (json:"-") or visibility.
+func publicResourcePreviewProjection() bson.M {
+	return bson.M{
+		"_id": 1, "type": 1, "slug": 1, "title": 1, "summary": 1,
+		"createdAt": 1, "updatedAt": 1,
+	}
+}
+
+func (app *application) writeResourceSearch(w http.ResponseWriter, r *http.Request, filter, projection bson.M, limit int) {
+	projection["score"] = bson.M{"$meta": "textScore"}
 	findOptions := options.Find().
 		SetSort(bson.D{{Key: "score", Value: bson.M{"$meta": "textScore"}}}).
 		SetLimit(int64(limit)).
-		SetProjection(bson.M{
-			"_id": 1, "type": 1, "slug": 1, "title": 1, "summary": 1, "visibility": 1,
-			"createdAt": 1, "updatedAt": 1, "score": bson.M{"$meta": "textScore"},
-		})
+		SetProjection(projection)
 	mongoCursor, err := app.database.Collection(resourceCollectionName).Find(r.Context(), filter, findOptions)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Could not search resources")

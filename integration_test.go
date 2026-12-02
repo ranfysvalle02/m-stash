@@ -74,6 +74,7 @@ func newHarness(t *testing.T, identities map[string]VerifiedIdentity) *harness {
 	for _, ensure := range []func(context.Context, *mongo.Database) error{
 		ensureAppIndexes, ensureNamespaceIndexes, ensureOutboxIndexes, ensureAuthRateLimitIndexes,
 		ensureSessionIndexes, ensureWebhookIndexes, ensureVibeShareIndexes, ensureVibeRunIndexes, ensureOAuthIndexes,
+		ensureReactionIndexes,
 	} {
 		if err := ensure(ctx, db); err != nil {
 			t.Fatal(err)
