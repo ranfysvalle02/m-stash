@@ -6,7 +6,7 @@ m-stash is a small, self-hostable, multi-tenant API between your app and MongoDB
 
 Use it for profiles, preferences, game saves, and app-wide configuration. Personal records belong to users; shared records belong to the app. New records are private by default, with deliberate options for signed-in or public access.
 
-**Start building:** new here? The [5-minute build guide](quick.md) adds sign-up and private per-user data to any page with one `<script>` tag. To run your own instance, follow the [Quickstart](quickstart.md) to deploy m-stash and provision an app. The [hosted site](https://m-stash.com/discover) is a demo, not a developer-account portal; app provisioning uses a platform token.
+**Start building:** new here? The [5-minute build guide](quick.md) adds sign-up and private per-user data to any page with one `<script>` tag. To run your own instance, follow the [Quickstart](quickstart.md) to deploy m-stash and provision an app. The [hosted site](https://m-stash.com/discover) is a demo, not a developer-account portal; app provisioning uses a platform token. See [What's New](WHATSNEW.md) for release highlights.
 
 ## Applications
 
