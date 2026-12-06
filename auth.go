@@ -53,8 +53,10 @@ type User struct {
 	Role         string `bson:"role" json:"role"`
 	// Plan applies to builder (control-plane) accounts: "free" for self-serve
 	// signups, empty for platform-provisioned builders which are unbounded.
-	Plan      string    `bson:"plan,omitempty" json:"plan,omitempty"`
-	CreatedAt time.Time `bson:"createdAt" json:"createdAt"`
+	Plan            string     `bson:"plan,omitempty" json:"plan,omitempty"`
+	EmailVerified   bool       `bson:"emailVerified,omitempty" json:"emailVerified"`
+	EmailVerifiedAt *time.Time `bson:"emailVerifiedAt,omitempty" json:"emailVerifiedAt,omitempty"`
+	CreatedAt       time.Time  `bson:"createdAt" json:"createdAt"`
 	// CredentialsChangedAt is stamped when someone else resets this account's
 	// login; privileged tokens issued before it stop working.
 	CredentialsChangedAt *time.Time `bson:"credentialsChangedAt,omitempty" json:"-"`
@@ -64,7 +66,7 @@ func normalizeEmail(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))
 }
 
-func validateSignUpCredentials(email, password string) error {
+func validateEmailOnly(email string) error {
 	if len(email) == 0 || len(email) > 254 {
 		return errors.New("a valid email is required")
 	}
@@ -72,63 +74,90 @@ func validateSignUpCredentials(email, password string) error {
 	if err != nil || parsedEmail.Address != email {
 		return errors.New("a valid email is required")
 	}
+	return nil
+}
+
+func validatePasswordOnly(password string) error {
 	if len(password) < 12 || len(password) > 72 {
 		return errors.New("password must be between 12 and 72 characters")
 	}
 	return nil
 }
 
+func validateSignUpCredentials(email, password string) error {
+	if err := validateEmailOnly(email); err != nil {
+		return err
+	}
+	return validatePasswordOnly(password)
+}
+
+// authFailure is a rejected request credential and the HTTP status to report.
+type authFailure struct {
+	status  int
+	message string
+}
+
+// errNoCredentials means the request carried neither a bearer token nor a
+// session cookie, so callers with an anonymous fallback can tell it apart from
+// a credential that was present but invalid.
+var errNoCredentials = &authFailure{http.StatusUnauthorized, "Missing or invalid Authorization header"}
+
+// claimsFromRequest validates the request's bearer token or session cookie:
+// signature, issuer, audience, app binding, privileged-token freshness, and
+// CSRF for cookie-authenticated writes.
+func (app *application) claimsFromRequest(r *http.Request) (*Claims, authenticationSource, *authFailure) {
+	authorization := r.Header.Get("Authorization")
+	tokenString := ""
+	source := bearerAuthentication
+	if authorization != "" {
+		if !strings.HasPrefix(authorization, "Bearer ") {
+			return nil, "", errNoCredentials
+		}
+		tokenString = strings.TrimPrefix(authorization, "Bearer ")
+	} else {
+		accessCookie, err := r.Cookie(accessCookieName)
+		if err != nil {
+			return nil, "", errNoCredentials
+		}
+		tokenString = accessCookie.Value
+		source = cookieAuthentication
+	}
+
+	claims := &Claims{}
+	token, err := jwt.ParseWithClaims(tokenString, claims, func(token *jwt.Token) (any, error) {
+		if token.Method.Alg() != jwt.SigningMethodHS256.Alg() {
+			return nil, fmt.Errorf("unexpected signing method %q", token.Method.Alg())
+		}
+		return []byte(app.config.JWTSecret), nil
+	},
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithIssuer(app.config.JWTIssuer),
+		jwt.WithAudience(app.config.JWTAudience),
+		jwt.WithLeeway(30*time.Second),
+	)
+
+	if err != nil || !token.Valid || claims.UID == "" || claims.Subject != claims.UID {
+		return nil, "", &authFailure{http.StatusForbidden, "Invalid or expired token"}
+	}
+	if appID, ok := appIDFromContext(r.Context()); ok && claims.AppID != appID.Hex() {
+		return nil, "", &authFailure{http.StatusForbidden, "Token does not belong to this application"}
+	}
+	if current, checkErr := app.privilegedTokenCurrent(r.Context(), claims); checkErr != nil {
+		return nil, "", &authFailure{http.StatusServiceUnavailable, "Could not verify session"}
+	} else if !current {
+		return nil, "", &authFailure{http.StatusForbidden, "Invalid or expired token"}
+	}
+	if source == cookieAuthentication && requiresCSRFProtection(r.Method) && !validCSRFToken(r) {
+		return nil, "", &authFailure{http.StatusForbidden, "Missing or invalid CSRF token"}
+	}
+	return claims, source, nil
+}
+
 func (app *application) authenticate(next func(w http.ResponseWriter, r *http.Request, claims *Claims)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		authorization := r.Header.Get("Authorization")
-		tokenString := ""
-		source := bearerAuthentication
-		if authorization != "" {
-			if !strings.HasPrefix(authorization, "Bearer ") {
-				writeError(w, http.StatusUnauthorized, "Missing or invalid Authorization header")
-				return
-			}
-			tokenString = strings.TrimPrefix(authorization, "Bearer ")
-		} else {
-			accessCookie, err := r.Cookie(accessCookieName)
-			if err != nil {
-				writeError(w, http.StatusUnauthorized, "Missing or invalid Authorization header")
-				return
-			}
-			tokenString = accessCookie.Value
-			source = cookieAuthentication
-		}
-
-		claims := &Claims{}
-		token, err := jwt.ParseWithClaims(tokenString, claims, func(token *jwt.Token) (any, error) {
-			if token.Method.Alg() != jwt.SigningMethodHS256.Alg() {
-				return nil, fmt.Errorf("unexpected signing method %q", token.Method.Alg())
-			}
-			return []byte(app.config.JWTSecret), nil
-		},
-			jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
-			jwt.WithIssuer(app.config.JWTIssuer),
-			jwt.WithAudience(app.config.JWTAudience),
-			jwt.WithLeeway(30*time.Second),
-		)
-
-		if err != nil || !token.Valid || claims.UID == "" || claims.Subject != claims.UID {
-			writeError(w, http.StatusForbidden, "Invalid or expired token")
-			return
-		}
-		if appID, ok := appIDFromContext(r.Context()); ok && claims.AppID != appID.Hex() {
-			writeError(w, http.StatusForbidden, "Token does not belong to this application")
-			return
-		}
-		if current, checkErr := app.privilegedTokenCurrent(r.Context(), claims); checkErr != nil {
-			writeError(w, http.StatusServiceUnavailable, "Could not verify session")
-			return
-		} else if !current {
-			writeError(w, http.StatusForbidden, "Invalid or expired token")
-			return
-		}
-		if source == cookieAuthentication && requiresCSRFProtection(r.Method) && !validCSRFToken(r) {
-			writeError(w, http.StatusForbidden, "Missing or invalid CSRF token")
+		claims, source, failure := app.claimsFromRequest(r)
+		if failure != nil {
+			writeError(w, failure.status, failure.message)
 			return
 		}
 		next(w, r.WithContext(withAuthenticationSource(r.Context(), source)), claims)
@@ -247,6 +276,10 @@ func (app *application) handleSignUp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Failed to create browser session")
 		return
 	}
+	// Sandbox members are throwaway accounts on anonymous tenants; never mail them.
+	if !record.Sandbox {
+		app.queueSignupVerification(r, appEmailScope(record), user)
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{"token": token, "user": user, "namespace": namespace})
 }
 
@@ -319,23 +352,41 @@ func (app *application) handleLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": user})
 }
 
-func handleTokenVerification(w http.ResponseWriter, r *http.Request, claims *Claims) {
+func (app *application) handleTokenVerification(w http.ResponseWriter, r *http.Request, claims *Claims) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return
+	}
+	emailVerified := false
+	if app.database != nil {
+		if userID, err := bson.ObjectIDFromHex(claims.UID); err == nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			defer cancel()
+			var user struct {
+				EmailVerified bool `bson:"emailVerified"`
+			}
+			if findErr := app.database.Collection("_users").FindOne(
+				ctx,
+				bson.M{"_id": userID},
+				options.FindOne().SetProjection(bson.M{"emailVerified": 1}),
+			).Decode(&user); findErr == nil {
+				emailVerified = user.EmailVerified
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"active": true,
 		"claims": map[string]any{
-			"sub":       claims.Subject,
-			"uid":       claims.UID,
-			"appId":     claims.AppID,
-			"email":     claims.Email,
-			"role":      claims.Role,
-			"iss":       claims.Issuer,
-			"aud":       claims.Audience,
-			"jti":       claims.ID,
-			"issuedAt":  claims.IssuedAt,
-			"expiresAt": claims.ExpiresAt,
+			"sub":           claims.Subject,
+			"uid":           claims.UID,
+			"appId":         claims.AppID,
+			"email":         claims.Email,
+			"role":          claims.Role,
+			"emailVerified": emailVerified,
+			"iss":           claims.Issuer,
+			"aud":           claims.Audience,
+			"jti":           claims.ID,
+			"issuedAt":      claims.IssuedAt,
+			"expiresAt":     claims.ExpiresAt,
 		},
 	})
 }

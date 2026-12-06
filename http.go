@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -67,6 +68,10 @@ func (app *application) corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 						break
 					}
 				}
+				if !allowed && app.firstPartyOriginAllowed(r, origin) {
+					allowed = true
+					w.Header().Set("Access-Control-Allow-Origin", origin)
+				}
 			}
 		} else {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -94,6 +99,25 @@ func (app *application) corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+// firstPartyOriginContextKey marks routes that accept this deployment's own
+// origin even when an app restricts its browser origins.
+const firstPartyOriginContextKey contextKey = "first-party-origin"
+
+// allowFirstPartyOrigin lets this deployment's hosted pages call an app-scoped
+// route regardless of the app's allowed origins. Only the email routes use it:
+// their default links land on hosted /verify-email and /reset-password pages,
+// which act on a single-use token, never on the browser's session.
+func (app *application) allowFirstPartyOrigin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		next(w, r.WithContext(context.WithValue(r.Context(), firstPartyOriginContextKey, true)))
+	}
+}
+
+func (app *application) firstPartyOriginAllowed(r *http.Request, origin string) bool {
+	firstParty, _ := r.Context().Value(firstPartyOriginContextKey).(bool)
+	return firstParty && strings.EqualFold(origin, app.publicBaseURL(r))
 }
 
 func requestedHeader(headers, name string) bool {

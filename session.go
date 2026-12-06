@@ -265,6 +265,19 @@ func (app *application) revokeSessionFamily(ctx context.Context, familyID bson.O
 	return err
 }
 
+func (app *application) revokeAllUserSessions(ctx context.Context, userID bson.ObjectID, revokedAt time.Time) {
+	if app.database == nil || userID.IsZero() {
+		return
+	}
+	if _, err := app.database.Collection(sessionCollectionName).UpdateMany(
+		ctx,
+		bson.M{"userId": userID, "revokedAt": bson.M{"$exists": false}},
+		bson.M{"$set": bson.M{"revokedAt": revokedAt}},
+	); err != nil {
+		app.logger.Error("could not revoke user sessions", "request_id", requestIDFromContext(ctx), "error", err)
+	}
+}
+
 func ensureSessionIndexes(ctx context.Context, database *mongo.Database) error {
 	_, err := database.Collection(sessionCollectionName).Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{Keys: bson.D{{Key: "expiresAt", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(0)},

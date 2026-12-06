@@ -282,6 +282,28 @@ function createClient({ api, app, token = null, persist = null, fetch: fetchImpl
     logout() {
       setBearer(null);
     },
+    // Email verification and password reset (when the deployment configures
+    // email). Requests always answer generically, never revealing whether an
+    // account exists; with no email, requestEmailVerification resends to the
+    // signed-in user. redirectUrl must be one of the app's allowed origins; the
+    // emailed link adds ?token=, which that page passes to the confirm call.
+    requestEmailVerification({ email, redirectUrl } = {}) {
+      const body = {};
+      if (email !== undefined) body.email = email;
+      if (redirectUrl !== undefined) body.redirectUrl = redirectUrl;
+      return call("POST", "/v1/auth/verify-email/request", body);
+    },
+    confirmEmailVerification({ token }) {
+      return call("POST", "/v1/auth/verify-email/confirm", { token });
+    },
+    requestPasswordReset({ email, redirectUrl }) {
+      const body = { email };
+      if (redirectUrl !== undefined) body.redirectUrl = redirectUrl;
+      return call("POST", "/v1/auth/password-reset/request", body);
+    },
+    confirmPasswordReset({ token, password }) {
+      return call("POST", "/v1/auth/password-reset/confirm", { token, password });
+    },
     // The signed-in user's own records (private unless saved as public).
     // me.watch(handlers) streams live changes to your own space over SSE.
     me: liveResources("/v1/me/resources", "/v1/me/stream"),

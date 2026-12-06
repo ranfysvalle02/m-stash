@@ -372,7 +372,10 @@ func (app *application) resolveOrProvisionExternalUser(ctx context.Context, reco
 	var existingUser User
 	userErr := app.database.Collection("_users").FindOne(ctx, bson.M{"appId": record.ID, "email": verified.Email}).Decode(&existingUser)
 	if userErr == nil {
-		// Password signups are unverified, so never silently adopt one.
+		// Never silently adopt a password account, even one whose email was
+		// verified: whoever registered it may still hold the password (a victim
+		// opening the verification link doesn't prove they chose it). Linking
+		// requires signing in first and linking explicitly.
 		if existingUser.PasswordHash != "" {
 			return User{}, false, errOAuthLinkRequired
 		}
@@ -429,11 +432,13 @@ func (app *application) provisionExternalUser(ctx context.Context, record *AppRe
 			slug = slugWithSuffix(base)
 		}
 		user := User{
-			ID:        bson.NewObjectID(),
-			AppID:     record.ID,
-			Email:     verified.Email,
-			Role:      "user",
-			CreatedAt: now,
+			ID:              bson.NewObjectID(),
+			AppID:           record.ID,
+			Email:           verified.Email,
+			Role:            "user",
+			EmailVerified:   true,
+			EmailVerifiedAt: &now,
+			CreatedAt:       now,
 		}
 		namespace := newPersonalNamespace(record.ID, user.ID, slug, now)
 		identity := newUserIdentity(record.ID, user.ID, verified, now)

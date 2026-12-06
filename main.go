@@ -73,6 +73,9 @@ func main() {
 	if err := ensureOAuthIndexes(ctx, database); err != nil {
 		log.Fatalf("Failed to create OAuth identity indexes: %v", err)
 	}
+	if err := ensureEmailTokenIndexes(ctx, database); err != nil {
+		log.Fatalf("Failed to create email action token indexes: %v", err)
+	}
 	app := newApplication(appConfig, database, client)
 	log.Printf("✅ Connected to Mongo database: '%s'", appConfig.Database)
 	if uiAppKey, err := app.ensureDefaultApp(ctx); err != nil {
@@ -111,6 +114,14 @@ func main() {
 	app.builderSignupDailyLimiter = newAuthRateLimiter(database, appConfig.BuilderSignupDailyLimit, 24*time.Hour)
 	app.tryLimiter = newAuthRateLimiter(database, 5, 10*time.Minute)
 	app.oauthLimiter = newAuthRateLimiter(database, 20, 5*time.Minute)
+	app.emailLimiter = newAuthRateLimiter(database, 10, 15*time.Minute)
+	if app.emailEnabled() {
+		log.Printf("✉️  Transactional email enabled (provider %s)", app.emailProviderName())
+	} else if appConfig.EmailFrom != "" {
+		log.Print("⚠️  EMAIL_FROM is set but no transport is configured — set RESEND_API_KEY or SMTP_HOST to enable email verification and password reset")
+	} else {
+		log.Print("Transactional email disabled (set EMAIL_FROM plus RESEND_API_KEY or SMTP_HOST to enable)")
+	}
 	if app.vibeEnabled() {
 		log.Printf("✨ Vibe lab enabled (model %s, daily cap %d)", appConfig.GeminiModel, appConfig.VibeDailyLimit)
 	} else {
@@ -196,6 +207,9 @@ func main() {
 		if err := server.Shutdown(ctx); err != nil {
 			log.Printf("Graceful shutdown failed: %v", err)
 		}
+		// After the server stops accepting requests, no new emails can queue;
+		// finish in-flight ones before the database goes away.
+		app.waitForEmailDelivery(ctx)
 		if err := client.Disconnect(ctx); err != nil {
 			log.Printf("MongoDB disconnect failed: %v", err)
 		}

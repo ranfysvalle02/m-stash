@@ -112,6 +112,38 @@ spec:
                   name: m-stash-secrets
                   key: GOOGLE_CLIENT_SECRET
                   optional: true
+            # Optional email verification + password reset (EMAIL_FROM plus
+            # Resend or SMTP). Optional keys keep existing clusters booting unchanged.
+            - name: EMAIL_FROM
+              valueFrom:
+                secretKeyRef:
+                  name: m-stash-secrets
+                  key: EMAIL_FROM
+                  optional: true
+            - name: RESEND_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: m-stash-secrets
+                  key: RESEND_API_KEY
+                  optional: true
+            - name: SMTP_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: m-stash-secrets
+                  key: SMTP_HOST
+                  optional: true
+            - name: SMTP_USER
+              valueFrom:
+                secretKeyRef:
+                  name: m-stash-secrets
+                  key: SMTP_USER
+                  optional: true
+            - name: SMTP_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: m-stash-secrets
+                  key: SMTP_PASS
+                  optional: true
           readinessProbe:
             httpGet:
               path: /readyz

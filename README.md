@@ -67,7 +67,11 @@ A per-app `secretKey` can be supplied to a trusted backend for shared resource m
 | `POST /v1/apps` | Platform-only: provision an app and return its publishable + secret keys. Requires `PLATFORM_TOKEN`. |
 | `POST /v1/auth/signup` | Open registration: account + immutable personal namespace. |
 | `POST /v1/auth/login` | Email/password login with bearer token and browser session. |
-| `GET /v1/auth/verify` | Verify a bearer token for the selected app and return its claims, including `uid` and `appId`. |
+| `GET /v1/auth/verify` | Verify a bearer token for the selected app and return its claims, including `uid`, `appId`, and `emailVerified`. |
+| `POST /v1/auth/verify-email/request` | Mail a single-use verification link. With `{ email }` it is anonymous and always answers generically; with no email it resends to the signed-in user. Optional `redirectUrl` must be an allowed origin. `503` until email is configured. |
+| `POST /v1/auth/verify-email/confirm` | Redeem `{ token }` (`ev_…`, 24 hours, single use) and mark the account's email verified. |
+| `POST /v1/auth/password-reset/request` | Mail a single-use reset link for `{ email }`. Always answers generically, so it never reveals whether an account exists. `503` until email is configured. |
+| `POST /v1/auth/password-reset/confirm` | Redeem `{ token, password }` (`pr_…`, 1 hour, single use): sets the password, verifies the email, and ends every refresh session. |
 | `GET /v1/auth/providers` | Lists configured social-login providers (`github`, `google`). Empty when none are set. |
 | `GET /v1/auth/oauth/{provider}/start` | Begins OAuth2 + PKCE. Full-page navigation, not `fetch`. Query: `app` (publishable key) and `redirect_uri`. |
 | `POST /v1/auth/oauth/exchange` | Trades the one-time `oauth_code` from the callback for a bearer token and browser session. |
@@ -87,6 +91,7 @@ A per-app `secretKey` can be supplied to a trusted backend for shared resource m
 | `GET /v1/public/feed/{type}` | Anonymous, read-only, newest-first feed of public records in public personal namespaces, each stamped with its author. A cross-user read only. |
 | `POST /v1/try` | Start a blank live sandbox (when `TRY_SANDBOX=on`). Returns a publishable key, an expiry, and a one-time claim token. |
 | `POST /v1/builder/auth/signup` | Self-serve builder account (when `BUILDER_SIGNUP=open`). Returns a session on the free plan. |
+| `POST /v1/builder/auth/verify-email/{request,confirm}`, `POST /v1/builder/auth/password-reset/{request,confirm}` | The same verification and reset flows for builder-console accounts. Links always land on this deployment's `/verify-email?console=1` and `/reset-password?console=1`. |
 | `GET /mstash.js` | The zero-dependency client (browsers and Node 18+), importable from any origin: `import { createClient } from "https://<deployment>/mstash.js"`. Supports `persist: "session" \| "local"` and `subscribe(listener)` for React/Vue state. |
 | `GET /mstash-embed.js` | One-tag browser setup: `<script src="https://<deployment>/mstash-embed.js" data-app-key="pk_…"></script>` exposes the full client as `window.mStash`. Optional `data-api-url` and `data-persist`. See [integration.md](integration.md#standalone-browser-script). |
 | `GET /mstash.d.ts` | TypeScript declarations for `mstash.js` and `window.mStash`. Save it in `src/` or next to `mstash.js` and types are picked up automatically, including your own record shapes: `stash.me.get<Note>("notes", "first")`. `/mstash.js` also points to it with an `X-TypeScript-Types` header for Deno. |
@@ -159,7 +164,19 @@ Every m-stash app is either a **sandbox** (no owner, expires, tight limits, carr
 - **Keep** — a visitor signs in (or, with `BUILDER_SIGNUP=open`, creates a free builder account — email or GitHub/Google) and claims the sandbox with its claim token. Claiming flips the app to live in place and keeps all users and records; a fresh secret key is shown once. The claim token lives on the device that built the sandbox; **Keep on another device** copies a link that carries it in the URL fragment (never sent to a server). After keeping, set your own **Owner login** on the app card — vibe sandboxes start with a generated owner shown only once.
 - **Limits** — free-plan builders are capped at `FREE_TIER_MAX_APPS` apps, and each app is bounded by `FREE_TIER_MAX_USERS`, `FREE_TIER_MAX_RECORDS` (per namespace), and `FREE_TIER_MAX_RECORD_BYTES` (a zero value means unlimited). Operator-provisioned builders (via `PLATFORM_TOKEN`) remain unbounded.
 
-> **Note:** self-serve signup does **not** verify email addresses — there is no email transport. The `BUILDER_SIGNUP` flag, the per-IP and daily signup caps, and the free-tier quotas are the controls. Leave `BUILDER_SIGNUP=off` if you need verified accounts.
+> **Note:** verification never gates sign-in. With email configured (see below), every new password account — app user or builder — is mailed a verification link and can reset a forgotten password, but unverified accounts still sign in. The `BUILDER_SIGNUP` flag, the per-IP and daily signup caps, and the free-tier quotas remain the controls on who can open an account.
+
+## Email verification and password reset
+
+Optional and off until you configure a transport. Set `EMAIL_FROM` and `PUBLIC_BASE_URL`, plus either `RESEND_API_KEY` (Resend's HTTP API) or `SMTP_HOST` (any SMTP relay; Resend wins if both are set). Both adapters are Go standard library, with no new dependencies.
+
+- **Never a gate.** Existing users and logins behave exactly as before. `emailVerified` is a signal for your app: it appears on user payloads and `/v1/auth/verify` claims. It never changes how m-stash authenticates. In particular, GitHub/Google sign-in still never adopts an existing password account, verified or not, because whoever registered it may still hold the password; users link providers explicitly after signing in.
+- **Links can't be redirected.** Emailed links are built only from `PUBLIC_BASE_URL`, never from the request's `Host` header, which a caller controls. That's why email refuses to boot without it.
+- **No account enumeration.** Anonymous request endpoints answer identically whether or not the address has an account, and deliver in the background so response timing doesn't tell either. Each address is capped at 5 links per window on top of the per-IP route limit.
+- **No open relay.** Sandboxes are anonymous, so they can't send mail; email works once an app is kept (claimed) or provisioned.
+- **Single-use, bound tokens.** Links carry an `ev_` (24 h) or `pr_` (1 h) token stored only as a SHA-256 hash with a TTL index. A token is bound to its app, its purpose, and the address it was sent to; requesting a new link retires the old one.
+- **Where links land.** By default, on this deployment's hosted `/verify-email` and `/reset-password` pages, which work for any app. Verification takes an explicit click, so mail scanners that open links can't confirm an address. Pass `redirectUrl` to land on your own page instead; it must be one of the app's allowed origins, and your page posts the `token` query parameter to the matching `…/confirm` endpoint.
+- **What a reset does.** It sets the new password, marks the email verified, ends every refresh session, and retires privileged (admin, builder, operator) bearer tokens issued before it. Ordinary member bearer tokens are stateless and expire on their own schedule (seven days).
 
 ## Configuration
 
@@ -171,6 +188,10 @@ Every m-stash app is either a **sandbox** (no owner, expires, tight limits, carr
 | `PUBLIC_BASE_URL` | No | Canonical public origin, such as `https://m-stash.example`. Used for OAuth callbacks, shared links, canonical/Open Graph URLs, `robots.txt`, and `sitemap.xml`; UI pages requested on any other host (such as `*.onrender.com` or `www.`) 301-redirect to it, while API routes are never redirected. Register `{PUBLIC_BASE_URL}/v1/auth/oauth/github/callback` and `…/google/callback` with each provider. |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | No | Enables GitHub sign-in. Set both or neither; a half-set pair fails boot. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | No | Enables Google sign-in. Set both or neither; a half-set pair fails boot. |
+| `EMAIL_FROM` | With a transport | Sender for verification and reset mail, such as `m-stash <noreply@example.com>`. Required when `RESEND_API_KEY` or `SMTP_HOST` is set, as is `PUBLIC_BASE_URL` (emailed links are never built from the request host). |
+| `RESEND_API_KEY` | No | Sends mail through Resend's HTTP API. Takes precedence over SMTP. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | No | Sends mail through an SMTP relay. `SMTP_PORT` defaults to `587`; credentials are optional. |
+| `SMTP_TLS` | No | `auto` (default: implicit TLS on port 465, otherwise STARTTLS when offered), `starttls` (require it), `smtps` (implicit TLS), or `none` (local dev relays only). |
 | `PLATFORM_TOKEN` | Yes | At least 32 characters; authorizes `POST /v1/apps` to provision applications. |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Per app | Supplied in the `POST /v1/apps` body (not as environment variables) to create that app's administrator. |
 | `ALLOWED_ORIGINS` | No | Comma-separated default allowed browser origins. Each app may also carry its own `allowedOrigins`. Blank or unset logs a startup warning and currently permits all origins for early development. |
@@ -189,7 +210,7 @@ Every m-stash app is either a **sandbox** (no owner, expires, tight limits, carr
 | `VIBE_MAX_SANDBOXES` | No | Global cap on live sandbox tenants (vibe + try-it). Past it the lab still returns a spec and snippets, just without a live demo. Defaults to `1000`. |
 | `TRY_SANDBOX` | No | Set `on` to enable the blank `POST /v1/try` sandbox used by the guide and console, and to unlock the Vibe lab's instant recipes and blueprints (no `GEMINI_API_KEY` needed). Defaults to `off` (endpoint returns 404). |
 | `TRY_SANDBOX_TTL` | No | How long a try-it sandbox lives before the sweeper deletes it and its data. Defaults to `24h`; capped at `120h`. |
-| `BUILDER_SIGNUP` | No | Set `open` to allow self-serve free-plan builder signup and sandbox claiming. Defaults to `off` (operator-provisioned accounts only). Emails are not verified. |
+| `BUILDER_SIGNUP` | No | Set `open` to allow self-serve free-plan builder signup and sandbox claiming. Defaults to `off` (operator-provisioned accounts only). With email configured, new builders are mailed a verification link; verification is never required to sign in. |
 | `BUILDER_SIGNUP_DAILY_LIMIT` | No | Global daily cap on self-serve signups (per-IP is additionally limited to 5/hour). Defaults to `100`. |
 | `FREE_TIER_MAX_APPS` | No | Apps a free-plan builder may own. Defaults to `3`. A zero value means unlimited. |
 | `FREE_TIER_MAX_USERS` | No | User accounts per free-plan app. Defaults to `1000`. A zero value means unlimited. |
@@ -220,8 +241,8 @@ The production UI is embedded in the Go binary, so the Go build consumes `fronte
 
 | Command | What it covers |
 | --- | --- |
-| `make test` | Go unit tests: validation, prompts, skills, tutorials, stats cache, token rules, the query/filter allow-list, the `PATCH` verb compiler, the SSE scope filter, and tenant-URI encryption. No database needed. |
+| `make test` | Go unit tests: validation, prompts, skills, tutorials, stats cache, token rules, the query/filter allow-list, the `PATCH` verb compiler, the SSE scope filter, tenant-URI encryption, email config validation, and the Resend and SMTP adapters (header encoding and injection, STARTTLS enforcement). No database needed. |
 | `make test-ui` | Frontend unit tests (Vitest): keep links and claim-token handling, console sign-in return, link routing. |
-| `make test-integration` | The real HTTP handler against a real MongoDB replica set: builder social sign-in, keeping a sandbox, owner login reset, token revocation, deleted-builder recovery, the vibe ledger and funnel, build-kit privacy, secret-key write-only, public stats, `?upsert=1` and the extended `PATCH` verbs, list query params, the public feed, idempotent reactions, and owner-scoped export privacy. Starts a throwaway replica set in Docker, or uses `MSTASH_TEST_MONGO_URI`. |
+| `make test-integration` | The real HTTP handler against a real MongoDB replica set: builder social sign-in, keeping a sandbox, owner login reset, token revocation, deleted-builder recovery, the vibe ledger and funnel, build-kit privacy, secret-key write-only, public stats, `?upsert=1` and the extended `PATCH` verbs, list query params, the public feed, idempotent reactions, owner-scoped export privacy, and email verification and password reset (non-enumeration, token binding, session revocation, hosted-page origins, Host-header spoofing, sandbox relay, OAuth never adopting a password account). Starts a throwaway replica set in Docker, or uses `MSTASH_TEST_MONGO_URI`. |
 
 Integration tests skip themselves when `MSTASH_TEST_MONGO_URI` is unset, so `go test ./...` stays offline. CI starts a replica set and runs all three on every push.

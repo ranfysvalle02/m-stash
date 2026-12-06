@@ -41,3 +41,18 @@ services:
         sync: false
       - key: GOOGLE_CLIENT_SECRET
         sync: false
+      # Optional email verification + password reset: EMAIL_FROM plus either
+      # RESEND_API_KEY or SMTP_*, and PUBLIC_BASE_URL above. Leave blank to keep
+      # email flows disabled.
+      - key: EMAIL_FROM
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false

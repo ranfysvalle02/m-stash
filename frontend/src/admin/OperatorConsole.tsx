@@ -567,6 +567,7 @@ function PulsePanel() {
           <PostureItem label="Webhook worker" on={env.webhookRunning} detail={env.webhookRunning ? "running" : "stopped"} />
           <PostureItem label="GitHub OAuth" on={env.githubOAuthConfigured} />
           <PostureItem label="Google OAuth" on={env.googleOAuthConfigured} />
+          <PostureItem label="Transactional email" on={env.emailConfigured} detail={env.emailConfigured ? env.emailProvider : "not configured"} />
         </div>
         <dl className="op-posture-meta">
           <div>

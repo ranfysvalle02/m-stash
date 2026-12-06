@@ -68,10 +68,13 @@ var staticPageMeta = map[string]pageMeta{
 		Title:       "Privacy Policy — m-stash",
 		Description: "What the hosted m-stash demo stores, why, and how long it is kept.",
 	},
-	"/console": {Title: "Builder console — m-stash", Description: seoDefaultDescription, NoIndex: true},
-	"/admin":   {Title: "Operator console — m-stash", Description: seoDefaultDescription, NoIndex: true},
-	"/login":   {Title: "Log in — m-stash", Description: seoDefaultDescription, NoIndex: true},
-	"/signup":  {Title: "Sign up — m-stash", Description: seoDefaultDescription, NoIndex: true},
+	"/console":         {Title: "Builder console — m-stash", Description: seoDefaultDescription, NoIndex: true},
+	"/admin":           {Title: "Operator console — m-stash", Description: seoDefaultDescription, NoIndex: true},
+	"/login":           {Title: "Log in — m-stash", Description: seoDefaultDescription, NoIndex: true},
+	"/signup":          {Title: "Sign up — m-stash", Description: seoDefaultDescription, NoIndex: true},
+	"/forgot-password": {Title: "Reset password — m-stash", Description: seoDefaultDescription, NoIndex: true},
+	"/reset-password":  {Title: "Reset password — m-stash", Description: seoDefaultDescription, NoIndex: true},
+	"/verify-email":    {Title: "Verify email — m-stash", Description: seoDefaultDescription, NoIndex: true},
 }
 
 // sitemapStaticPaths lists the indexable top-level pages in priority order.

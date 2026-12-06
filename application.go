@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -25,6 +26,12 @@ type application struct {
 	builderSignupDailyLimiter *authRateLimiter
 	tryLimiter                *authRateLimiter
 	oauthLimiter              *authRateLimiter
+	emailLimiter              *authRateLimiter
+	// emailSender delivers verification and password-reset emails when
+	// RESEND_API_KEY or SMTP_HOST is configured. Nil disables email flows cleanly.
+	emailSender EmailSender
+	// emailJobs tracks background deliveries so graceful shutdown can drain them.
+	emailJobs sync.WaitGroup
 	// oauthAdapters holds one entry per configured social-login provider. It is
 	// empty when no OAuth credentials are set, which disables the feature cleanly.
 	oauthAdapters map[string]OAuthAdapter
@@ -65,6 +72,7 @@ func newApplication(appConfig Config, database *mongo.Database, client *mongo.Cl
 		tenantClients: newTenantClientCache(),
 	}
 	app.oauthAdapters = newOAuthAdapters(appConfig)
+	app.emailSender = newEmailSender(appConfig)
 	// The live settings overlay needs a database; unit tests pass nil and fall
 	// back to the immutable .env config via effectiveSettings.
 	if database != nil {
@@ -74,6 +82,14 @@ func newApplication(appConfig Config, database *mongo.Database, client *mongo.Cl
 }
 
 func (app *application) Handler(rateLimiter *authRateLimiter) http.Handler {
+	type emailHandler = func(http.ResponseWriter, *http.Request, emailScope)
+	appEmailRoute := func(scope string, handler emailHandler) http.HandlerFunc {
+		return app.resolveApp(app.allowFirstPartyOrigin(app.corsMiddleware(app.rateLimitMiddleware(app.emailLimiter, scope, app.appEmailHandler(handler)))))
+	}
+	builderEmailRoute := func(scope string, handler emailHandler) http.HandlerFunc {
+		return app.corsMiddleware(app.rateLimitMiddleware(app.emailLimiter, scope, builderEmailHandler(handler)))
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/apps", app.corsMiddleware(app.requirePlatformToken(app.handleApps)))
 	mux.HandleFunc("/v1/builder/accounts", app.corsMiddleware(app.requirePlatformToken(app.handleBuilderAccounts)))
@@ -81,6 +97,10 @@ func (app *application) Handler(rateLimiter *authRateLimiter) http.Handler {
 	mux.HandleFunc("/v1/builder/auth/signup", app.corsMiddleware(app.rateLimitMiddleware(app.builderSignupLimiter, "builder-signup", app.handleBuilderSignup)))
 	mux.HandleFunc("/v1/builder/auth/refresh", app.corsMiddleware(app.handleSessionRefresh))
 	mux.HandleFunc("/v1/builder/auth/logout", app.corsMiddleware(app.handleSessionLogout))
+	mux.HandleFunc("/v1/builder/auth/verify-email/request", builderEmailRoute("builder-verify-email-request", app.handleEmailVerificationRequest))
+	mux.HandleFunc("/v1/builder/auth/verify-email/confirm", builderEmailRoute("builder-verify-email-confirm", app.handleEmailVerificationConfirm))
+	mux.HandleFunc("/v1/builder/auth/password-reset/request", builderEmailRoute("builder-password-reset-request", app.handlePasswordResetRequest))
+	mux.HandleFunc("/v1/builder/auth/password-reset/confirm", builderEmailRoute("builder-password-reset-confirm", app.handlePasswordResetConfirm))
 	mux.HandleFunc("/v1/builder/auth/oauth/exchange", app.corsMiddleware(app.rateLimitMiddleware(app.oauthLimiter, "builder-oauth-exchange", app.handleBuilderOAuthExchange)))
 	mux.HandleFunc("/v1/builder/me", app.corsMiddleware(app.authenticateBuilder(app.handleBuilderMe)))
 	mux.HandleFunc("/v1/builder/apps", app.corsMiddleware(app.authenticateBuilder(app.handleBuilderApps)))
@@ -101,7 +121,13 @@ func (app *application) Handler(rateLimiter *authRateLimiter) http.Handler {
 	mux.HandleFunc("/v1/auth/login", app.resolveApp(app.corsMiddleware(app.rateLimitMiddleware(rateLimiter, "login", app.handleLogin))))
 	mux.HandleFunc("/v1/auth/refresh", app.resolveApp(app.corsMiddleware(app.handleSessionRefresh)))
 	mux.HandleFunc("/v1/auth/logout", app.resolveApp(app.corsMiddleware(app.handleSessionLogout)))
-	mux.HandleFunc("/v1/auth/verify", app.resolveApp(app.corsMiddleware(app.authenticate(handleTokenVerification))))
+	mux.HandleFunc("/v1/auth/verify", app.resolveApp(app.corsMiddleware(app.authenticate(app.handleTokenVerification))))
+	// Email verification and password reset (no-ops with a 503 on the request
+	// endpoints until EMAIL_FROM and a transport are configured).
+	mux.HandleFunc("/v1/auth/verify-email/request", appEmailRoute("verify-email-request", app.handleEmailVerificationRequest))
+	mux.HandleFunc("/v1/auth/verify-email/confirm", appEmailRoute("verify-email-confirm", app.handleEmailVerificationConfirm))
+	mux.HandleFunc("/v1/auth/password-reset/request", appEmailRoute("password-reset-request", app.handlePasswordResetRequest))
+	mux.HandleFunc("/v1/auth/password-reset/confirm", appEmailRoute("password-reset-confirm", app.handlePasswordResetConfirm))
 	// Pluggable OAuth2 + PKCE social login. /providers advertises configured
 	// adapters; /oauth/{provider}/{start,callback} runs the redirect flow; the
 	// app-scoped /oauth/exchange trades a one-time ticket for an m-stash session.
@@ -222,6 +248,14 @@ func (app *application) handleServiceManifest(w http.ResponseWriter, r *http.Req
 				"providers":        app.oauthProviderNames(),
 				"startEndpoint":    "/v1/auth/oauth/{provider}/start",
 				"exchangeEndpoint": "/v1/auth/oauth/exchange",
+			},
+			"email": map[string]any{
+				"enabled":                 app.emailEnabled(),
+				"verificationRequest":     "/v1/auth/verify-email/request",
+				"verificationConfirm":     "/v1/auth/verify-email/confirm",
+				"passwordResetRequest":    "/v1/auth/password-reset/request",
+				"passwordResetConfirm":    "/v1/auth/password-reset/confirm",
+				"verificationRequiredFor": "nothing — sign-in never requires a verified email",
 			},
 			// A plug-and-play SKILL.md for coding agents (Cursor, Claude Code, ...),
 			// stamped with this deployment's origin.

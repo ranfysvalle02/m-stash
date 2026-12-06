@@ -119,6 +119,8 @@ input::placeholder, textarea::placeholder { color: #92948f; }
 .identity-provider { color: #18222d; font-weight: 700; }
 .identity-detail { color: #78838a; font-size: .82rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .identity-row .button { flex: 0 0 auto; }
+.email-identity-row { margin-bottom: .75rem; }
+.console-verify-notice { margin-bottom: 1rem; }
 .identity-empty { color: #78838a; font-size: .9rem; margin: 1rem 0 0; }
 
 .editor-page { min-height: 100svh; }

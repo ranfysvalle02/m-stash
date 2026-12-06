@@ -235,6 +235,8 @@ func (app *application) environmentPosture() map[string]any {
 		"webhookRunning":          app.webhooks != nil && app.webhooks.Enabled(),
 		"githubOAuthConfigured":   app.config.GitHubClientID != "" && app.config.GitHubClientSecret != "",
 		"googleOAuthConfigured":   app.config.GoogleClientID != "" && app.config.GoogleClientSecret != "",
+		"emailConfigured":         app.emailEnabled(),
+		"emailProvider":           app.emailProviderName(),
 	}
 }
 

@@ -221,6 +221,8 @@ if err := users.FindOne(ctx, bson.M{"appId": record.ID, "email": verified.Email}
 
 When `PasswordHash != ""`, the callback redirects with `oauth_error=account_exists_link_required`, telling the user to sign in with their password first and *explicitly* link the provider via `POST /v1/me/identities/start`. Auto-linking by verified email is allowed only when both identities were proven by trusted providers.
 
+> **Update (v1.45.0):** m-stash now has optional email verification and password reset, and this line did **not** move. It's tempting to let OAuth adopt a password account once its email is verified, but verification proves who reads the inbox, not who chose the password. An attacker who pre-registers `victim@company.com` still holds that password after the victim clicks the verification link. So a password account is never adopted, verified or not. Verification stays a signal for apps, never a gate on sign-in. See [Email verification and password reset](README.md#email-verification-and-password-reset).
+
 A few more seams we refused to cross:
 
 - **External identity keys, not email keys.** Users change their email addresses on GitHub and Google. So `_m_stash_identities` keys every link by the immutable triple `{appId, provider, subject}` (GitHub's numeric user `id`, Google's OIDC `sub`), with a second unique index on `{userId, provider}`. Changing your GitHub email tomorrow will never lock you out or spawn a duplicate account.

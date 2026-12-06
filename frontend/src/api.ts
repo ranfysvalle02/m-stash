@@ -2,6 +2,7 @@ export interface UserClaims {
   uid: string
   email: string
   role: string
+  emailVerified?: boolean
 }
 
 export interface Namespace {
@@ -217,6 +218,7 @@ export interface BuilderMe {
   limits?: AppLimits
   // operator is true for the super-operator who manages the whole deployment.
   operator?: boolean
+  emailVerified?: boolean
 }
 
 // MetricsRoute is one normalized route/status row in the live telemetry.
@@ -366,6 +368,8 @@ export interface EnvironmentPosture {
   webhookRunning: boolean
   githubOAuthConfigured: boolean
   googleOAuthConfigured: boolean
+  emailConfigured: boolean
+  emailProvider: string
 }
 
 export interface AdminSettings {
@@ -498,6 +502,8 @@ export interface ServiceCapabilities {
   // oauthProviders lists the social-login adapters this deployment enabled (e.g.
   // ["github", "google"]); empty when OAuth credentials are not configured.
   oauthProviders: string[]
+  // emailEnabled is true when transactional email (Resend or SMTP) is configured.
+  emailEnabled: boolean
 }
 
 // UserIdentity is one external provider linked to the signed-in user, as
@@ -574,6 +580,24 @@ export function normalizeSameOriginUrl(rawUrl: string): string {
   }
 }
 
+// EmailRequestResult is the answer to a verification or reset request. Anonymous
+// requests are always generic ({ sent: true, message }) so they can't reveal
+// whether an account exists.
+export interface EmailRequestResult {
+  sent: boolean
+  alreadyVerified?: boolean
+  message?: string
+}
+
+export interface EmailVerifiedResult {
+  verified: boolean
+  user: { id: string; email: string; role: string; emailVerified: boolean }
+}
+
+function appKeyHeaders(key?: string): Record<string, string> | undefined {
+  return key ? { 'X-M-Stash-App': key } : undefined
+}
+
 function csrfToken() {
   const prefix = 'm_stash_csrf='
   const cookie = document.cookie.split('; ').find((entry) => entry.startsWith(prefix))
@@ -617,7 +641,9 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   const method = (fetchOptions.method ?? 'GET').toUpperCase()
   if (body !== undefined) headers.set('Content-Type', 'application/json')
   const key = appKey()
-  if (key) headers.set('X-M-Stash-App', key)
+  // A caller may target another app explicitly (the hosted verify/reset pages
+  // act on links minted for any app on this deployment), so never clobber it.
+  if (key && !headers.has('X-M-Stash-App')) headers.set('X-M-Stash-App', key)
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
     const token = csrfToken()
     if (token) headers.set('X-CSRF-Token', token)
@@ -702,6 +728,34 @@ export const api = {
 
   async logOut() {
     return request<void>('/v1/auth/logout', { method: 'POST', retrySession: false })
+  },
+
+  // Email verification and password reset. Without an app key these act on the
+  // UI's own app; the hosted /verify-email and /reset-password pages pass the
+  // ?app= key from the emailed link so they work for any app on this deployment.
+  // requestEmailVerification with no email resends to the signed-in account.
+  async requestEmailVerification(email?: string, appKey?: string) {
+    return request<EmailRequestResult>('/v1/auth/verify-email/request', {
+      method: 'POST', body: email ? { email } : {}, headers: appKeyHeaders(appKey), retrySession: false,
+    })
+  },
+
+  async confirmEmailVerification(token: string, appKey?: string) {
+    return request<EmailVerifiedResult>('/v1/auth/verify-email/confirm', {
+      method: 'POST', body: { token }, headers: appKeyHeaders(appKey), retrySession: false,
+    })
+  },
+
+  async requestPasswordReset(email: string, appKey?: string) {
+    return request<EmailRequestResult>('/v1/auth/password-reset/request', {
+      method: 'POST', body: { email }, headers: appKeyHeaders(appKey), retrySession: false,
+    })
+  },
+
+  async confirmPasswordReset(token: string, password: string, appKey?: string) {
+    return request<{ reset: boolean }>('/v1/auth/password-reset/confirm', {
+      method: 'POST', body: { token, password }, headers: appKeyHeaders(appKey), retrySession: false,
+    })
   },
 
   async verifySession() {
@@ -840,9 +894,10 @@ export const api = {
 
   // getServiceManifest reports which optional features this deployment enabled.
   async getServiceManifest(): Promise<ServiceCapabilities> {
-    const response = await request<{ capabilities?: { trySandbox?: { enabled?: boolean }; builderSignup?: { enabled?: boolean }; operatorBootstrap?: { configured?: boolean }; vibe?: { enabled?: boolean; aiEnabled?: boolean }; oauth?: { providers?: string[] } } }>('/.well-known/m-stash.json', { retrySession: false })
+    const response = await request<{ capabilities?: { trySandbox?: { enabled?: boolean }; builderSignup?: { enabled?: boolean }; operatorBootstrap?: { configured?: boolean }; vibe?: { enabled?: boolean; aiEnabled?: boolean }; oauth?: { providers?: string[] }; email?: { enabled?: boolean } } }>('/.well-known/m-stash.json', { retrySession: false })
     return {
       oauthProviders: response.capabilities?.oauth?.providers ?? [],
+      emailEnabled: response.capabilities?.email?.enabled ?? false,
       trySandbox: response.capabilities?.trySandbox?.enabled ?? false,
       builderSignup: response.capabilities?.builderSignup?.enabled ?? false,
       operatorConfigured: response.capabilities?.operatorBootstrap?.configured ?? false,
@@ -863,8 +918,34 @@ export const api = {
   },
 
   async builderLogin(email: string, password: string) {
-    return request<{ token: string; builder: { id: string; email: string; operator?: boolean } }>('/v1/builder/auth/login', {
+    return request<{ token: string; builder: { id: string; email: string; operator?: boolean; emailVerified?: boolean } }>('/v1/builder/auth/login', {
       method: 'POST', body: { email, password }, retrySession: false,
+    })
+  },
+
+  // Builder-console equivalents. Links always land on this deployment's own
+  // /verify-email?console=1 and /reset-password?console=1 pages.
+  async builderRequestEmailVerification() {
+    return request<EmailRequestResult>('/v1/builder/auth/verify-email/request', {
+      method: 'POST', body: {}, retrySession: false,
+    })
+  },
+
+  async builderConfirmEmailVerification(token: string) {
+    return request<EmailVerifiedResult>('/v1/builder/auth/verify-email/confirm', {
+      method: 'POST', body: { token }, retrySession: false,
+    })
+  },
+
+  async builderRequestPasswordReset(email: string) {
+    return request<EmailRequestResult>('/v1/builder/auth/password-reset/request', {
+      method: 'POST', body: { email }, retrySession: false,
+    })
+  },
+
+  async builderConfirmPasswordReset(token: string, password: string) {
+    return request<{ reset: boolean }>('/v1/builder/auth/password-reset/confirm', {
+      method: 'POST', body: { token, password }, retrySession: false,
     })
   },
 

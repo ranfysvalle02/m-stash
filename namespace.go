@@ -31,8 +31,9 @@ const (
 
 var reservedNamespaceSlugs = map[string]struct{}{
 	"admin": {}, "api": {}, "app": {}, "console": {}, "discover": {}, "faq": {},
-	"guide": {}, "healthz": {}, "login": {}, "logout": {}, "metrics": {},
-	"oauth": {}, "privacy": {}, "public": {}, "readyz": {}, "signup": {}, "v1": {}, "vibe": {},
+	"forgot-password": {}, "guide": {}, "healthz": {}, "login": {}, "logout": {}, "metrics": {},
+	"oauth": {}, "privacy": {}, "public": {}, "readyz": {}, "reset-password": {}, "signup": {},
+	"v1": {}, "verify-email": {}, "vibe": {},
 	sharedNamespaceSlug: {},
 }
 

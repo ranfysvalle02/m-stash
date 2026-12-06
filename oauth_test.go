@@ -342,9 +342,9 @@ func TestBaseSlugFromHint(t *testing.T) {
 	}{
 		{"Octocat", "octo@example.com", "octocat"},
 		{"", "jane.doe@example.com", "jane-doe"},
-		{"ab", "a@b.com", "user"},            // hint too short; email local "a" too short
+		{"ab", "a@b.com", "user"},               // hint too short; email local "a" too short
 		{"admin", "owner@example.com", "owner"}, // reserved hint falls back to email local-part
-		{"José", "jose@example.com", "jos"},   // non-ascii stripped
+		{"José", "jose@example.com", "jos"},     // non-ascii stripped
 		{"  Multiple   Spaces  ", "x@y.com", "multiple-spaces"},
 	}
 	for _, testCase := range cases {

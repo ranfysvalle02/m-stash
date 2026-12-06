@@ -163,7 +163,7 @@ func (app *application) handleBuilderLogin(w http.ResponseWriter, r *http.Reques
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":   token,
-		"builder": map[string]any{"id": builder.ID.Hex(), "email": builder.Email, "operator": builder.Role == operatorRole},
+		"builder": map[string]any{"id": builder.ID.Hex(), "email": builder.Email, "operator": builder.Role == operatorRole, "emailVerified": builder.EmailVerified},
 	})
 }
 
@@ -171,8 +171,9 @@ func (app *application) handleBuilderLogin(w http.ResponseWriter, r *http.Reques
 // operator has opted in via BUILDER_SIGNUP=open. New accounts land on the free
 // plan, which caps how many apps they own and the quotas of each app. A per-IP
 // limiter (wired at the route) plus a global daily cap keep the open endpoint
-// from being used to mass-provision accounts. Emails are not verified, so the
-// flag and caps are the real controls — see the plan's documented limitation.
+// from being used to mass-provision accounts. Verification is never required to
+// sign in: when email is configured a verification link is mailed, but the flag
+// and caps remain the real controls on who can open an account.
 func (app *application) handleBuilderSignup(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
@@ -247,9 +248,10 @@ func (app *application) handleBuilderSignup(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	app.metrics.recordBuilderSignup()
+	app.queueSignupVerification(r, controlPlaneEmailScope, builder)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"token":   token,
-		"builder": map[string]any{"id": builder.ID.Hex(), "email": builder.Email, "plan": builder.Plan},
+		"builder": map[string]any{"id": builder.ID.Hex(), "email": builder.Email, "plan": builder.Plan, "emailVerified": builder.EmailVerified},
 	})
 }
 
@@ -267,14 +269,16 @@ func (app *application) handleBuilderMe(w http.ResponseWriter, r *http.Request, 
 
 	plan := ""
 	isOperator := false
+	emailVerified := false
 	var principal User
 	if err := app.database.Collection("_users").
 		FindOne(ctx, bson.M{"_id": ownerID, "role": bson.M{"$in": bson.A{builderRole, operatorRole}}}).Decode(&principal); err == nil {
 		plan = principal.Plan
 		isOperator = principal.Role == operatorRole
+		emailVerified = principal.EmailVerified
 	}
 
-	data := map[string]any{"id": claims.UID, "email": claims.Email, "plan": plan, "operator": isOperator}
+	data := map[string]any{"id": claims.UID, "email": claims.Email, "plan": plan, "operator": isOperator, "emailVerified": emailVerified}
 	if appCount, err := app.database.Collection(appsCollectionName).
 		CountDocuments(ctx, bson.M{"ownerId": ownerID}); err == nil {
 		data["appCount"] = appCount

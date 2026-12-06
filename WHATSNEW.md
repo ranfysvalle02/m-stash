@@ -11,6 +11,70 @@ where it touches runtime behavior, gated behind a default-safe toggle); a
 
 ---
 
+## [v1.45.0](https://github.com/ranfysvalle02/m-stash/releases/tag/v1.45.0) — Email verification and password reset · 2026-12-05
+
+The biggest production gap in m-stash auth, closed without touching a single
+existing user. Email is opt-in: until you set `EMAIL_FROM`, `PUBLIC_BASE_URL`,
+and a transport, the new request endpoints return `503` and everything behaves
+exactly as before.
+
+- **Forgot password, for real**: `POST /v1/auth/password-reset/request` mails a
+  single-use `pr_` link (1 hour); `…/confirm` sets the new password, marks the
+  email verified, ends every refresh session, and retires privileged bearer
+  tokens issued before it. Builders get the same flow under
+  `/v1/builder/auth/password-reset/*`, wired into `/console`.
+- **Email verification that never locks anyone out**: new password signups
+  (app users and builders) are mailed an `ev_` link (24 hours). Verification is
+  a *signal*, not a gate — unverified accounts keep signing in. It surfaces as
+  `user.emailVerified` and `claims.emailVerified` on `GET /v1/auth/verify`, with
+  resend controls in account settings and the console. OAuth sign-ups are
+  verified by their provider.
+- **No account enumeration**: anonymous request endpoints answer byte-for-byte
+  identically whether or not the account exists — even during a provider outage
+  — and deliver in the background so timing doesn't leak it either. Each address
+  is capped at 5 links per window on top of the per-IP route limit.
+- **Links that can't be hijacked**: emailed links are built only from
+  `PUBLIC_BASE_URL`, never the request's `Host` header, so a spoofed host can't
+  mail your users a genuine-looking link to an attacker's server. Custom
+  `redirectUrl`s must be one of the app's allowed origins.
+- **Tokens done properly**: 256-bit, stored only as SHA-256 hashes with a TTL
+  index, redeemed atomically, single use, and bound to the app, the purpose, and
+  the address they were sent to. Requesting a new link retires the old one.
+- **Hosted pages that work for every app**: `/verify-email`, `/forgot-password`,
+  and `/reset-password` handle links for any app on the deployment (even apps
+  that restrict browser origins), scrub the token from the address bar, and send
+  third-party users back to their own app. Verification takes an explicit click,
+  so mail scanners that open links can't confirm an address.
+- **Abuse-resistant by default**: sandboxes are anonymous, so they can't send
+  mail at all — email works once an app is kept or provisioned. Social login
+  still never adopts an existing password account, verified or not, which closes
+  the "pre-hijacked account" trick (verification proves who reads the inbox, not
+  who chose the password).
+- **Two transports, zero new dependencies**: Resend's HTTP API
+  (`RESEND_API_KEY`) or any SMTP relay (`SMTP_HOST`, `SMTP_TLS` =
+  `auto`/`starttls`/`smtps`/`none`), both on the Go standard library, with
+  RFC 2047 headers, a `Message-ID`, and header-injection guards. Queued mail
+  drains on graceful shutdown.
+- **Client and docs**: `mstash.js` / `window.mStash` gain
+  `requestEmailVerification`, `confirmEmailVerification`,
+  `requestPasswordReset`, and `confirmPasswordReset` (typed in `mstash.d.ts`);
+  the service manifest advertises `capabilities.email`; README, integration
+  guide, `llms.txt`, SKILL.md, Compose, Render, and Kubernetes manifests are
+  updated, and `/admin` shows the transport in its posture panel.
+
+**Upgrade notes:** no action required — with no email variables set, nothing
+changes. To enable, set `EMAIL_FROM`, `PUBLIC_BASE_URL`, and `RESEND_API_KEY` or
+`SMTP_HOST` (optionally `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_TLS`); an
+incomplete transport fails boot with a clear error. Existing users start
+unverified and are never blocked; they can verify from account settings or by
+completing a password reset. Usernames `verify-email`, `forgot-password`, and
+`reset-password` are now reserved for new signups (existing namespaces are
+unaffected). Ordinary member bearer tokens are stateless, so a reset ends
+sessions but not tokens already issued to members; those still expire after
+seven days.
+
+---
+
 ## [v1.44.0](https://github.com/ranfysvalle02/m-stash/releases/tag/v1.44.0) — Realtime, feeds, semantic search, and graduating to Atlas · 2026-12-02
 
 MongoDB-native power, bound to the same un-leakable ownership model. Everything

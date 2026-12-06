@@ -18,6 +18,9 @@ export interface User {
   id: string;
   email: string;
   role: string;
+  /** Whether the email address was proven by a link. A signal, never required to sign in. */
+  emailVerified?: boolean;
+  emailVerifiedAt?: string;
   createdAt: string;
 }
 
@@ -257,6 +260,43 @@ export interface LoginResult {
   user: User;
 }
 
+export interface EmailVerificationRequestInput {
+  /** Omit to resend to the signed-in user. */
+  email?: string;
+  /** Where the link lands (must be an allowed origin); defaults to this deployment's hosted page. */
+  redirectUrl?: string;
+}
+
+export interface EmailVerificationRequestResult {
+  sent: boolean;
+  alreadyVerified?: boolean;
+  message?: string;
+}
+
+export interface EmailVerificationConfirmResult {
+  verified: boolean;
+  user: User;
+}
+
+export interface PasswordResetRequestInput {
+  email: string;
+  redirectUrl?: string;
+}
+
+export interface PasswordResetRequestResult {
+  sent: boolean;
+  message: string;
+}
+
+export interface PasswordResetConfirmInput {
+  token: string;
+  password: string;
+}
+
+export interface PasswordResetConfirmResult {
+  reset: boolean;
+}
+
 export interface ResourceClient<WriteResult = never> {
   list<T extends RecordData = RecordData>(
     type: string,
@@ -390,6 +430,22 @@ export interface MStashClient {
   login(input: LoginInput): Promise<LoginResult>;
   /** Forgets the token locally. */
   logout(): void;
+  /**
+   * Mails a single-use verification link (`ev_…`, 24 hours). With `email` it is anonymous and
+   * always answers generically; without, it resends to the signed-in user (`alreadyVerified`
+   * when there is nothing to do). Rejects with 503 when the deployment has no email transport.
+   * Verification never gates sign-in.
+   */
+  requestEmailVerification(input?: EmailVerificationRequestInput): Promise<EmailVerificationRequestResult>;
+  /** Redeems the `token` query parameter from a verification link. */
+  confirmEmailVerification(input: { token: string }): Promise<EmailVerificationConfirmResult>;
+  /**
+   * Mails a single-use reset link (`pr_…`, 1 hour). Always answers generically, so it never
+   * reveals whether the account exists. Rejects with 503 when email is not configured.
+   */
+  requestPasswordReset(input: PasswordResetRequestInput): Promise<PasswordResetRequestResult>;
+  /** Sets a new password (12–72 characters) from a reset link's `token`; also verifies the email and ends every session. */
+  confirmPasswordReset(input: PasswordResetConfirmInput): Promise<PasswordResetConfirmResult>;
   /** The signed-in user's own records. */
   me: ResourceClient;
   /**

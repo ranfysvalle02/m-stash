@@ -214,6 +214,9 @@ const STATIC_PAGE_TITLES: Record<string, string> = {
   "/admin": "Operator console — m-stash",
   "/login": "Log in — m-stash",
   "/signup": "Sign up — m-stash",
+  "/forgot-password": "Reset password — m-stash",
+  "/reset-password": "Reset password — m-stash",
+  "/verify-email": "Verify email — m-stash",
 };
 
 // Mirrors the server-rendered titles (seo.go) so client-side navigation keeps
@@ -286,6 +289,9 @@ function App() {
               />
             }
           />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
+          <Route path="/verify-email" element={<VerifyEmailPage />} />
           <Route
             path="/app"
             element={
@@ -391,21 +397,28 @@ function AuthenticationPage({
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [providers, setProviders] = useState<string[]>([]);
+  const [emailEnabled, setEmailEnabled] = useState(false);
   const [oauthBusy, setOauthBusy] = useState(false);
   const isSignUp = mode === "signup";
   const usernameIssue = username ? usernameValidationMessage(username) : "";
 
-  // Discover which social-login adapters this deployment enabled so we only show
-  // buttons that will actually work.
+  // Discover which social-login adapters and email capabilities this deployment
+  // enabled so we only show buttons that will actually work.
   useEffect(() => {
     let active = true;
     api
       .getServiceManifest()
       .then((manifest) => {
-        if (active) setProviders(manifest.oauthProviders);
+        if (active) {
+          setProviders(manifest.oauthProviders);
+          setEmailEnabled(manifest.emailEnabled);
+        }
       })
       .catch(() => {
-        if (active) setProviders([]);
+        if (active) {
+          setProviders([]);
+          setEmailEnabled(false);
+        }
       });
     return () => {
       active = false;
@@ -595,6 +608,11 @@ function AuthenticationPage({
             {isSignUp ? "Sign in" : "Create a demo user"}
           </Link>
         </p>
+        {!isSignUp && emailEnabled && (
+          <p className="auth-switch">
+            <Link to="/forgot-password">Forgot your password?</Link>
+          </p>
+        )}
         <Link className="auth-guide-link" to="/guide">
           <ShieldCheck aria-hidden="true" size={16} /> Builder quickstart
         </Link>
@@ -604,6 +622,314 @@ function AuthenticationPage({
         </nav>
       </section>
     </main>
+  );
+}
+
+// recoveryReturn picks where the hosted recovery pages send people afterwards.
+// Links can be minted for any app on this deployment, but only the hosted demo
+// app and the builder console sign in here; other apps' users go back to them.
+function recoveryReturn(isConsole: boolean, appParam?: string) {
+  if (isConsole) return { to: "/console", label: "builder console" };
+  if (!appParam || appParam === api.publishableKey()) return { to: "/login", label: "sign in" };
+  return null;
+}
+
+// takeLinkToken reads the single-use ?token= from an emailed link once and
+// scrubs it from the address bar so it can't linger in history or be shared.
+function takeLinkToken() {
+  const params = new URLSearchParams(window.location.search);
+  const token = params.get("token")?.trim() ?? "";
+  if (params.has("token")) {
+    params.delete("token");
+    const query = params.toString();
+    window.history.replaceState({}, "", window.location.pathname + (query ? `?${query}` : ""));
+  }
+  return token;
+}
+
+function RecoveryShell({
+  eyebrow,
+  title,
+  titleId,
+  children,
+  back,
+}: {
+  eyebrow: string;
+  title: string;
+  titleId: string;
+  children: React.ReactNode;
+  back: ReturnType<typeof recoveryReturn>;
+}) {
+  return (
+    <main className="auth-page">
+      <Link className="wordmark" to="/discover">
+        <Wordmark />
+      </Link>
+      <section className="auth-panel" aria-labelledby={titleId}>
+        <p className="eyebrow">{eyebrow}</p>
+        <h1 id={titleId}>{title}</h1>
+        {children}
+        {back && (
+          <p className="auth-switch">
+            <Link to={back.to}>Back to {back.label}</Link>
+          </p>
+        )}
+      </section>
+    </main>
+  );
+}
+
+function ForgotPasswordPage() {
+  const [searchParams] = useSearchParams();
+  const isConsole = searchParams.get("console") === "1";
+  const appParam = searchParams.get("app")?.trim() || undefined;
+  const [email, setEmail] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const [sentMessage, setSentMessage] = useState("");
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError("");
+    setSubmitting(true);
+    try {
+      const result = isConsole
+        ? await api.builderRequestPasswordReset(email)
+        : await api.requestPasswordReset(email, appParam);
+      setSentMessage(result.message ?? "Check your inbox for a reset link.");
+    } catch (requestError) {
+      setError(messageFromError(requestError));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <RecoveryShell
+      back={recoveryReturn(isConsole, appParam)}
+      eyebrow={isConsole ? "Builder console" : "Account recovery"}
+      title="Reset your password."
+      titleId="forgot-title"
+    >
+      <p className="auth-intro">
+        Enter your account&rsquo;s email. If it matches an account, we&rsquo;ll send a
+        single-use link that expires in an hour.
+      </p>
+      {sentMessage ? (
+        <p className="save-state" role="status">
+          <Check aria-hidden="true" size={16} /> {sentMessage}
+        </p>
+      ) : (
+        <form onSubmit={submit}>
+          <label>
+            Email
+            <input
+              autoComplete="email"
+              inputMode="email"
+              onChange={(event) => setEmail(event.target.value)}
+              required
+              type="email"
+              value={email}
+            />
+          </label>
+          {error && (
+            <p className="form-error" role="alert">
+              {error}
+            </p>
+          )}
+          <button className="button primary full-width" disabled={submitting} type="submit">
+            {submitting ? (
+              <LoaderCircle aria-hidden="true" className="spin" size={17} />
+            ) : (
+              <ChevronRight aria-hidden="true" size={17} />
+            )}
+            Send reset link
+          </button>
+        </form>
+      )}
+    </RecoveryShell>
+  );
+}
+
+function ResetPasswordPage() {
+  const [searchParams] = useSearchParams();
+  const isConsole = searchParams.get("console") === "1";
+  const appParam = searchParams.get("app")?.trim() || undefined;
+  const [token] = useState(takeLinkToken);
+  const [password, setPassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState(false);
+  const back = recoveryReturn(isConsole, appParam);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (password !== confirmation) {
+      setError("The passwords don't match.");
+      return;
+    }
+    setError("");
+    setSubmitting(true);
+    try {
+      if (isConsole) await api.builderConfirmPasswordReset(token, password);
+      else await api.confirmPasswordReset(token, password, appParam);
+      setDone(true);
+    } catch (requestError) {
+      setError(messageFromError(requestError));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <RecoveryShell
+      back={done ? null : back}
+      eyebrow={isConsole ? "Builder console" : "Account recovery"}
+      title={done ? "Password updated." : "Choose a new password."}
+      titleId="reset-title"
+    >
+      {done ? (
+        <>
+          <p className="save-state" role="status">
+            <Check aria-hidden="true" size={16} /> Your password is reset and your email is
+            verified. For safety, you&rsquo;ve been signed out everywhere.
+          </p>
+          {back ? (
+            <Link className="button primary full-width" to={back.to}>
+              Continue to {back.label}
+            </Link>
+          ) : (
+            <p className="auth-intro">You can close this tab and sign in to your app.</p>
+          )}
+        </>
+      ) : !token ? (
+        <p className="form-error" role="alert">
+          This link is missing its reset token. Request a new password reset link.
+        </p>
+      ) : (
+        <form onSubmit={submit}>
+          <label>
+            New password
+            <input
+              autoComplete="new-password"
+              maxLength={72}
+              minLength={12}
+              onChange={(event) => setPassword(event.target.value)}
+              placeholder="at least 12 characters"
+              required
+              type="password"
+              value={password}
+            />
+          </label>
+          <label>
+            Confirm new password
+            <input
+              autoComplete="new-password"
+              maxLength={72}
+              minLength={12}
+              onChange={(event) => setConfirmation(event.target.value)}
+              required
+              type="password"
+              value={confirmation}
+            />
+          </label>
+          {error && (
+            <p className="form-error" role="alert">
+              {error}
+            </p>
+          )}
+          <button className="button primary full-width" disabled={submitting} type="submit">
+            {submitting ? (
+              <LoaderCircle aria-hidden="true" className="spin" size={17} />
+            ) : (
+              <KeyRound aria-hidden="true" size={17} />
+            )}
+            Set new password
+          </button>
+        </form>
+      )}
+    </RecoveryShell>
+  );
+}
+
+// VerifyEmailPage confirms only on an explicit click: link scanners and
+// prefetchers that open emailed URLs must not be able to verify an address.
+function VerifyEmailPage() {
+  const [searchParams] = useSearchParams();
+  const isConsole = searchParams.get("console") === "1";
+  const appParam = searchParams.get("app")?.trim() || undefined;
+  const [token] = useState(takeLinkToken);
+  const [status, setStatus] = useState<"ready" | "verifying" | "verified" | "error">(token ? "ready" : "error");
+  const [error, setError] = useState(token ? "" : "This link is missing its verification token.");
+  const back = recoveryReturn(isConsole, appParam);
+
+  async function confirm() {
+    setStatus("verifying");
+    setError("");
+    try {
+      if (isConsole) await api.builderConfirmEmailVerification(token);
+      else await api.confirmEmailVerification(token, appParam);
+      setStatus("verified");
+    } catch (requestError) {
+      setStatus("error");
+      setError(messageFromError(requestError));
+    }
+  }
+
+  return (
+    <RecoveryShell
+      back={status === "verified" ? null : back}
+      eyebrow={isConsole ? "Builder console" : "Email verification"}
+      title={
+        status === "verified"
+          ? "Email verified."
+          : status === "error"
+            ? "This link didn't work."
+            : "Confirm your email."
+      }
+      titleId="verify-title"
+    >
+      {(status === "ready" || status === "verifying") && (
+        <>
+          <p className="auth-intro">
+            Confirm that this inbox belongs to you. If you didn&rsquo;t create an
+            account, close this page and nothing will change.
+          </p>
+          <button
+            className="button primary full-width"
+            disabled={status === "verifying"}
+            onClick={() => void confirm()}
+            type="button"
+          >
+            {status === "verifying" ? (
+              <LoaderCircle aria-hidden="true" className="spin" size={17} />
+            ) : (
+              <Check aria-hidden="true" size={17} />
+            )}
+            Confirm my email
+          </button>
+        </>
+      )}
+      {status === "verified" &&
+        (back ? (
+          <Link className="button primary full-width" to={back.to}>
+            Continue to {back.label}
+          </Link>
+        ) : (
+          <p className="auth-intro">Your email address is confirmed. You can close this tab.</p>
+        ))}
+      {status === "error" && (
+        <>
+          <p className="form-error" role="alert">
+            {error}
+          </p>
+          <p className="auth-intro">
+            Links work once and expire after 24 hours. Sign in to request a new one.
+          </p>
+        </>
+      )}
+    </RecoveryShell>
   );
 }
 
@@ -1623,10 +1949,13 @@ function NamespaceResourceEditor({
 // providers. It completes the provider redirect (?oauth_code) in place, scrubbing
 // the one-time ticket from the URL before exchanging it so it can't be replayed.
 function ConnectedAccountsSection() {
+  const { claims } = useWorkspace();
   const [providers, setProviders] = useState<string[]>([]);
+  const [emailEnabled, setEmailEnabled] = useState(false);
   const [identities, setIdentities] = useState<UserIdentity[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyProvider, setBusyProvider] = useState("");
+  const [sendingVerification, setSendingVerification] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -1636,6 +1965,7 @@ function ConnectedAccountsSection() {
       api.listIdentities(),
     ]);
     setProviders(manifest.oauthProviders);
+    setEmailEnabled(manifest.emailEnabled);
     setIdentities(linked);
   }, []);
 
@@ -1650,6 +1980,7 @@ function ConnectedAccountsSection() {
         ]);
         if (!active) return;
         setProviders(manifest.oauthProviders);
+        setEmailEnabled(manifest.emailEnabled);
         setIdentities(linked);
       } catch (requestError) {
         if (active) setError(messageFromError(requestError));
@@ -1725,6 +2056,22 @@ function ConnectedAccountsSection() {
     (provider) => !linkedProviders.has(provider),
   );
   const busy = busyProvider !== "";
+  const isEmailVerified = Boolean(claims.emailVerified);
+
+  async function resendVerification() {
+    setError("");
+    setNotice("");
+    setSendingVerification(true);
+    try {
+      const res = await api.requestEmailVerification();
+      if (res.alreadyVerified) setNotice("Your email is already verified.");
+      else setNotice("Verification link sent. Check your inbox.");
+    } catch (requestError) {
+      setError(messageFromError(requestError));
+    } finally {
+      setSendingVerification(false);
+    }
+  }
 
   return (
     <section className="connected-accounts">
@@ -1735,6 +2082,26 @@ function ConnectedAccountsSection() {
           a provider as long as one sign-in method remains.
         </p>
       </div>
+      {emailEnabled && (
+        <div className="identity-row email-identity-row">
+          <div className="identity-meta">
+            <span className="identity-provider">Email</span>
+            <span className="identity-detail">
+              {claims.email} · {isEmailVerified ? "Verified" : "Unverified"}
+            </span>
+          </div>
+          {!isEmailVerified && (
+            <button
+              className="button secondary"
+              disabled={sendingVerification}
+              onClick={() => void resendVerification()}
+              type="button"
+            >
+              {sendingVerification ? "Sending…" : "Verify email"}
+            </button>
+          )}
+        </div>
+      )}
       {notice && (
         <p className="save-state">
           <Check aria-hidden="true" size={16} /> {notice}
@@ -4630,7 +4997,7 @@ function ConsolePage() {
         if (active) setCapabilities(caps);
       })
       .catch(() => {
-        if (active) setCapabilities({ trySandbox: false, builderSignup: false, operatorConfigured: false, vibeEnabled: false, vibeAIEnabled: false, oauthProviders: [] });
+        if (active) setCapabilities({ trySandbox: false, builderSignup: false, operatorConfigured: false, vibeEnabled: false, vibeAIEnabled: false, oauthProviders: [], emailEnabled: false });
       });
     return () => {
       active = false;
@@ -4652,6 +5019,7 @@ function ConsolePage() {
         <ConsoleLogin
           signupEnabled={capabilities?.builderSignup ?? false}
           providers={capabilities?.oauthProviders ?? []}
+          emailEnabled={capabilities?.emailEnabled ?? false}
           claimPk={claimPk}
           claimName={claimName}
           initialError={authError}
@@ -4662,6 +5030,7 @@ function ConsolePage() {
       ) : (
         <ConsoleDashboard
           builder={state.builder}
+          emailEnabled={capabilities?.emailEnabled ?? false}
           claimPk={claimPk}
           claimName={claimName}
           onClaimConsumed={clearClaim}
@@ -4775,6 +5144,7 @@ function ConsoleLogin({
   claimPk,
   claimName = null,
   providers = [],
+  emailEnabled = false,
   initialError = "",
   admin = false,
 }: {
@@ -4783,6 +5153,7 @@ function ConsoleLogin({
   claimPk: string | null;
   claimName?: string | null;
   providers?: string[];
+  emailEnabled?: boolean;
   initialError?: string;
   admin?: boolean;
 }) {
@@ -4922,8 +5293,9 @@ function ConsoleLogin({
       )}
       {effectiveMode === "signup" ? (
         <p className="information-note">
-          Free accounts aren’t email-verified. Use an address you control; your
-          plan has per-app limits you can see once you’re in.
+          {emailEnabled
+            ? "We'll send a verification link to confirm your address. Your free plan has per-app limits you can see once you're in."
+            : "Free accounts aren’t email-verified on this deployment. Use an address you control; your plan has per-app limits you can see once you’re in."}
         </p>
       ) : !signupEnabled && !admin ? (
         <p className="information-note">
@@ -4931,6 +5303,11 @@ function ConsoleLogin({
           its operator — see the <Link to="/guide">builder guide</Link>.
         </p>
       ) : null}
+      {!admin && effectiveMode === "signin" && emailEnabled && (
+        <p className="information-note">
+          <Link to="/forgot-password?console=1">Forgot your password?</Link>
+        </p>
+      )}
       {!admin && effectiveMode === "signin" && socialProviders.length > 0 && (
         <p className="information-note">
           Signed up with {socialProviders.map(oauthProviderName).join(" or ")}? Use
@@ -5058,12 +5435,14 @@ function ClaimSandboxDialog({
 
 function ConsoleDashboard({
   builder,
+  emailEnabled = false,
   claimPk,
   claimName = null,
   onClaimConsumed,
   onSignedOut,
 }: {
   builder: BuilderIdentity;
+  emailEnabled?: boolean;
   claimPk: string | null;
   claimName?: string | null;
   onClaimConsumed: () => void;
@@ -5085,6 +5464,8 @@ function ConsoleDashboard({
   const [copied, setCopied] = useState("");
   const [me, setMe] = useState<BuilderMe>();
   const [highlightId, setHighlightId] = useState<string | null>(null);
+  const [sendingVerify, setSendingVerify] = useState(false);
+  const [verifyNotice, setVerifyNotice] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -5113,8 +5494,27 @@ function ConsoleDashboard({
   }, []);
 
   const isFreePlan = me?.plan === "free";
+  const isBuilderVerified = me?.emailVerified;
   const appCount = apps?.length ?? me?.appCount ?? 0;
   const atAppCap = isFreePlan && typeof me?.maxApps === "number" && me.maxApps > 0 && appCount >= me.maxApps;
+
+  async function sendBuilderVerification() {
+    setSendingVerify(true);
+    setVerifyNotice("");
+    try {
+      const res = await api.builderRequestEmailVerification();
+      if (res.alreadyVerified) {
+        setMe((current) => (current ? { ...current, emailVerified: true } : current));
+        setVerifyNotice("Email is verified.");
+      } else {
+        setVerifyNotice("Verification email sent — check your inbox.");
+      }
+    } catch (requestError) {
+      setError(messageFromError(requestError));
+    } finally {
+      setSendingVerify(false);
+    }
+  }
 
   function handleClaimed(claimedApp: BuilderApp, secretKey: string) {
     setReveal({ app: claimedApp, secretKey, rotated: false, claimed: true });
@@ -5214,6 +5614,25 @@ function ConsoleDashboard({
           <h1>Your apps</h1>
           <p className="console-id">
             Signed in as {builder.email}
+            {emailEnabled && isBuilderVerified === false && (
+              <>
+                {" "}
+                <button
+                  className="text-button"
+                  disabled={sendingVerify}
+                  onClick={() => void sendBuilderVerification()}
+                  type="button"
+                >
+                  {sendingVerify ? "Sending…" : "Verify email"}
+                </button>
+              </>
+            )}
+            {emailEnabled && isBuilderVerified === true && (
+              <>
+                {" "}
+                <span className="console-plan-badge">Verified</span>
+              </>
+            )}
             {isFreePlan && (
               <>
                 {" "}
@@ -5231,6 +5650,11 @@ function ConsoleDashboard({
           <LogOut aria-hidden="true" size={16} /> Sign out
         </button>
       </div>
+      {verifyNotice && (
+        <p className="save-state console-verify-notice" role="status">
+          <Check aria-hidden="true" size={16} /> {verifyNotice}
+        </p>
+      )}
 
       {me?.operator && (
         <Link className="console-operator-banner" to="/admin">

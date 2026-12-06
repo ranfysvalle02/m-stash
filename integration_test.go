@@ -74,7 +74,7 @@ func newHarness(t *testing.T, identities map[string]VerifiedIdentity) *harness {
 	for _, ensure := range []func(context.Context, *mongo.Database) error{
 		ensureAppIndexes, ensureNamespaceIndexes, ensureOutboxIndexes, ensureAuthRateLimitIndexes,
 		ensureSessionIndexes, ensureWebhookIndexes, ensureVibeShareIndexes, ensureVibeRunIndexes, ensureOAuthIndexes,
-		ensureReactionIndexes,
+		ensureEmailTokenIndexes, ensureReactionIndexes,
 	} {
 		if err := ensure(ctx, db); err != nil {
 			t.Fatal(err)
@@ -91,7 +91,8 @@ func newHarness(t *testing.T, identities map[string]VerifiedIdentity) *harness {
 	app.oauthAdapters = map[string]OAuthAdapter{"github": fakeIdP{identities: identities}}
 	limiter := newAuthRateLimiter(db, 10_000, time.Minute)
 	app.vibeLimiter, app.vibeDailyLimiter, app.builderSignupLimiter = limiter, limiter, limiter
-	app.builderSignupDailyLimiter, app.tryLimiter, app.oauthLimiter = limiter, limiter, limiter
+	app.builderSignupDailyLimiter, app.tryLimiter, app.oauthLimiter, app.emailLimiter = limiter, limiter, limiter, limiter
+	t.Cleanup(app.emailJobs.Wait)
 	server := httptest.NewServer(app.Handler(limiter))
 	t.Cleanup(server.Close)
 	return &harness{t: t, ctx: ctx, app: app, db: db, server: server}
@@ -104,6 +105,8 @@ type browser struct {
 	client *http.Client
 	bearer string
 	appKey string
+	// origin, when set, is sent as the Origin header like a browser page would.
+	origin string
 }
 
 func (h *harness) browser() *browser {
@@ -142,6 +145,9 @@ func (b *browser) do(method, path string, body any) response {
 	}
 	if b.appKey != "" {
 		request.Header.Set(appKeyHeader, b.appKey)
+	}
+	if b.origin != "" {
+		request.Header.Set("Origin", b.origin)
 	}
 	if token := b.cookie("m_stash_csrf"); token != "" {
 		request.Header.Set("X-CSRF-Token", token)
@@ -570,5 +576,267 @@ func TestIntegrationPublicStatsCountOnlyLiveApps(t *testing.T) {
 		if bytes.Contains(stats.body, []byte(forbidden)) {
 			t.Fatalf("stats leaked %q", forbidden)
 		}
+	}
+}
+
+// --- Email verification and password reset --------------------------------
+
+// emailFixture is a harness with a recording mailer and a live app (sandboxes
+// never mail) whose browser origins are restricted to https://myapp.example.
+type emailFixture struct {
+	*harness
+	mailer   *recordingEmailSender
+	pk       string
+	otherPK  string
+	ownerApp *browser
+}
+
+func newEmailFixture(t *testing.T) *emailFixture {
+	t.Helper()
+	h := newHarness(t, nil)
+	mailer := &recordingEmailSender{}
+	h.app.emailSender = mailer
+	// Email requires a canonical origin; links never use the request's Host.
+	h.app.config.PublicBaseURL = h.server.URL
+	builder := h.browser()
+	builder.passwordBuilder("email-owner@example.com")
+	h.app.emailJobs.Wait()
+	created := builder.do("POST", "/v1/builder/apps", map[string]any{
+		"slug": "email-app", "displayName": "Email App", "allowedOrigins": []string{"https://myapp.example"},
+		"adminEmail": "admin@emailapp.test", "adminPassword": "admin-password-123",
+	})
+	expectStatus(t, "create app", created, http.StatusCreated)
+	other := builder.do("POST", "/v1/builder/apps", map[string]any{"slug": "other-email-app", "displayName": "Other"})
+	expectStatus(t, "create other app", other, http.StatusCreated)
+	return &emailFixture{
+		harness: h, mailer: mailer, ownerApp: builder,
+		pk: created.data()["publishableKey"].(string), otherPK: other.data()["publishableKey"].(string),
+	}
+}
+
+func (f *emailFixture) member(email string) *browser {
+	f.t.Helper()
+	b := f.browser()
+	b.appKey = f.pk
+	signup := b.do("POST", "/v1/auth/signup", map[string]any{"email": email, "password": "member-password-123", "username": strings.Split(email, "@")[0]})
+	expectStatus(f.t, "member signup", signup, http.StatusCreated)
+	b.bearer = signup.json()["token"].(string)
+	return b
+}
+
+// mailTo waits for background delivery and returns the newest message, which
+// must be addressed to address, plus the link it carries.
+func (f *emailFixture) mailTo(address string) (emailMessage, *url.URL) {
+	f.t.Helper()
+	f.app.emailJobs.Wait()
+	msg, ok := f.mailer.last()
+	if !ok || msg.To != address {
+		f.t.Fatalf("expected mail to %s, got %+v", address, msg)
+	}
+	for _, line := range strings.Split(msg.Text, "\n") {
+		if strings.HasPrefix(line, "http") {
+			link, err := url.Parse(strings.TrimSpace(line))
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			return msg, link
+		}
+	}
+	f.t.Fatalf("no link in mail:\n%s", msg.Text)
+	return msg, nil
+}
+
+func TestIntegrationEmailVerification(t *testing.T) {
+	f := newEmailFixture(t)
+	member := f.member("ada@example.com")
+	if user := member.do("GET", "/v1/auth/verify", nil).json()["claims"].(map[string]any); user["emailVerified"] != false {
+		t.Fatalf("a new password account starts unverified: %v", user)
+	}
+	// Verification is a signal, never a gate: unverified accounts sign in.
+	expectStatus(t, "unverified login", f.appLogin(f.pk, "ada@example.com", "member-password-123"), http.StatusOK)
+
+	_, link := f.mailTo("ada@example.com")
+	if link.Path != "/verify-email" || link.Query().Get("app") != f.pk || !strings.HasPrefix(link.Query().Get("token"), "ev_") {
+		t.Fatalf("signup link = %s", link)
+	}
+	token := link.Query().Get("token")
+
+	t.Run("tokens are bound to their app", func(t *testing.T) {
+		other := f.browser()
+		other.appKey = f.otherPK
+		expectStatus(t, "foreign app", other.do("POST", "/v1/auth/verify-email/confirm", map[string]any{"token": token}), http.StatusUnauthorized)
+	})
+
+	t.Run("the hosted page may confirm despite the app's origin allow-list", func(t *testing.T) {
+		evil := f.browser()
+		evil.appKey, evil.origin = f.pk, "https://evil.example"
+		expectStatus(t, "foreign origin", evil.do("POST", "/v1/auth/verify-email/confirm", map[string]any{"token": token}), http.StatusForbidden)
+
+		hosted := f.browser()
+		hosted.appKey, hosted.origin = f.pk, f.server.URL
+		// The first-party allowance is scoped to the email routes only.
+		expectStatus(t, "hosted origin elsewhere", hosted.do("POST", "/v1/auth/login", map[string]any{"email": "ada@example.com", "password": "member-password-123"}), http.StatusForbidden)
+		confirm := hosted.do("POST", "/v1/auth/verify-email/confirm", map[string]any{"token": token})
+		expectStatus(t, "hosted confirm", confirm, http.StatusOK)
+		if confirm.json()["user"].(map[string]any)["emailVerified"] != true {
+			t.Fatalf("confirm = %s", confirm.body)
+		}
+		expectStatus(t, "replay", hosted.do("POST", "/v1/auth/verify-email/confirm", map[string]any{"token": token}), http.StatusUnauthorized)
+	})
+
+	if claims := member.do("GET", "/v1/auth/verify", nil).json()["claims"].(map[string]any); claims["emailVerified"] != true {
+		t.Fatalf("claims should report the verified email: %v", claims)
+	}
+	resend := member.do("POST", "/v1/auth/verify-email/request", map[string]any{})
+	expectStatus(t, "resend when verified", resend, http.StatusOK)
+	if resend.json()["alreadyVerified"] != true {
+		t.Fatalf("resend = %s", resend.body)
+	}
+
+	t.Run("anonymous resends without credentials need an email", func(t *testing.T) {
+		anon := f.browser()
+		anon.appKey = f.pk
+		expectStatus(t, "no email, no session", anon.do("POST", "/v1/auth/verify-email/request", map[string]any{}), http.StatusUnauthorized)
+	})
+
+	t.Run("sandboxes are never mailed", func(t *testing.T) {
+		before := f.mailer.count()
+		sandboxMember := f.browser()
+		sandboxMember.appKey = f.vibeSandbox().record.PublishableKey
+		expectStatus(t, "sandbox signup", sandboxMember.do("POST", "/v1/auth/signup", map[string]any{"email": "sandboxer@example.com", "password": "member-password-123", "username": "sandboxer"}), http.StatusCreated)
+		// Anonymous tenants must not be able to relay mail to arbitrary inboxes.
+		expectStatus(t, "sandbox reset", sandboxMember.do("POST", "/v1/auth/password-reset/request", map[string]any{"email": "sandboxer@example.com"}), http.StatusServiceUnavailable)
+		expectStatus(t, "sandbox verify", sandboxMember.do("POST", "/v1/auth/verify-email/request", map[string]any{"email": "sandboxer@example.com"}), http.StatusServiceUnavailable)
+		f.app.emailJobs.Wait()
+		if f.mailer.count() != before {
+			t.Fatal("a sandbox signup sent mail")
+		}
+	})
+}
+
+func TestIntegrationPasswordReset(t *testing.T) {
+	f := newEmailFixture(t)
+	member := f.member("grace@example.com")
+	f.app.emailJobs.Wait()
+	anon := f.browser()
+	anon.appKey = f.pk
+	request := func(email string, extra map[string]any) response {
+		body := map[string]any{"email": email}
+		for key, value := range extra {
+			body[key] = value
+		}
+		return anon.do("POST", "/v1/auth/password-reset/request", body)
+	}
+
+	t.Run("answers never reveal whether an account exists", func(t *testing.T) {
+		known, unknown := request("grace@example.com", nil), request("nobody@example.com", nil)
+		expectStatus(t, "known", known, http.StatusOK)
+		expectStatus(t, "unknown", unknown, http.StatusOK)
+		f.mailer.setFailing(true)
+		outage := request("grace@example.com", nil)
+		f.app.emailJobs.Wait()
+		f.mailer.setFailing(false)
+		if !bytes.Equal(known.body, unknown.body) || !bytes.Equal(known.body, outage.body) {
+			t.Fatalf("responses differ: %s | %s | %s", known.body, unknown.body, outage.body)
+		}
+	})
+
+	t.Run("a spoofed Host header never reaches the emailed link", func(t *testing.T) {
+		f.member("hopper@example.com")
+		f.app.emailJobs.Wait()
+		req, _ := http.NewRequest(http.MethodPost, f.server.URL+"/v1/auth/password-reset/request", strings.NewReader(`{"email":"hopper@example.com"}`))
+		req.Host = "evil.example"
+		req.Header.Set(appKeyHeader, f.pk)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if _, link := f.mailTo("hopper@example.com"); "http://"+link.Host != f.server.URL {
+			t.Fatalf("link host = %s, want %s", link.Host, f.server.URL)
+		}
+	})
+
+	t.Run("redirects are limited to the app's origins", func(t *testing.T) {
+		expectStatus(t, "foreign redirect", request("grace@example.com", map[string]any{"redirectUrl": "https://evil.example/reset"}), http.StatusBadRequest)
+		expectStatus(t, "own redirect", request("grace@example.com", map[string]any{"redirectUrl": "https://myapp.example/reset"}), http.StatusOK)
+		if _, link := f.mailTo("grace@example.com"); link.Host != "myapp.example" || link.Path != "/reset" {
+			t.Fatalf("link = %s", link)
+		}
+	})
+
+	expectStatus(t, "request", request("Grace@Example.com", nil), http.StatusOK)
+	_, link := f.mailTo("grace@example.com")
+	token := link.Query().Get("token")
+	if link.Path != "/reset-password" || !strings.HasPrefix(token, "pr_") {
+		t.Fatalf("reset link = %s", link)
+	}
+
+	expectStatus(t, "short password keeps the link", anon.do("POST", "/v1/auth/password-reset/confirm", map[string]any{"token": token, "password": "short"}), http.StatusBadRequest)
+	expectStatus(t, "verification endpoint refuses a reset token", anon.do("POST", "/v1/auth/verify-email/confirm", map[string]any{"token": token}), http.StatusUnauthorized)
+	expectStatus(t, "confirm", anon.do("POST", "/v1/auth/password-reset/confirm", map[string]any{"token": token, "password": "brand-new-password-1"}), http.StatusOK)
+	expectStatus(t, "replay", anon.do("POST", "/v1/auth/password-reset/confirm", map[string]any{"token": token, "password": "another-password-12"}), http.StatusUnauthorized)
+
+	expectStatus(t, "sessions are revoked", member.do("POST", "/v1/auth/refresh", nil), http.StatusUnauthorized)
+	expectStatus(t, "old password", f.appLogin(f.pk, "grace@example.com", "member-password-123"), http.StatusUnauthorized)
+	login := f.appLogin(f.pk, "grace@example.com", "brand-new-password-1")
+	expectStatus(t, "new password", login, http.StatusOK)
+	if login.json()["user"].(map[string]any)["emailVerified"] != true {
+		t.Fatalf("a completed reset proves the inbox: %s", login.body)
+	}
+}
+
+func TestIntegrationBuilderEmailFlows(t *testing.T) {
+	f := newEmailFixture(t)
+
+	// Delivery is best-effort at signup: an outage never fails the signup.
+	f.mailer.setFailing(true)
+	builder := f.browser()
+	oldToken := builder.passwordBuilder("lin@example.com")
+	f.app.emailJobs.Wait()
+	expectStatus(t, "resend during outage", builder.do("POST", "/v1/builder/auth/verify-email/request", map[string]any{}), http.StatusBadGateway)
+	f.mailer.setFailing(false)
+
+	member := f.member("member@example.com")
+	expectStatus(t, "app token at builder route", member.do("POST", "/v1/builder/auth/verify-email/request", map[string]any{}), http.StatusForbidden)
+
+	expectStatus(t, "resend", builder.do("POST", "/v1/builder/auth/verify-email/request", map[string]any{}), http.StatusOK)
+	_, link := f.mailTo("lin@example.com")
+	if link.Path != "/verify-email" || link.Query().Get("console") != "1" {
+		t.Fatalf("console link = %s", link)
+	}
+	expectStatus(t, "confirm", f.browser().do("POST", "/v1/builder/auth/verify-email/confirm", map[string]any{"token": link.Query().Get("token")}), http.StatusOK)
+	if me := builder.do("GET", "/v1/builder/me", nil).data(); me["emailVerified"] != true {
+		t.Fatalf("me = %v", me)
+	}
+
+	time.Sleep(1100 * time.Millisecond) // JWT iat has one-second precision.
+	expectStatus(t, "reset request", f.browser().do("POST", "/v1/builder/auth/password-reset/request", map[string]any{"email": "lin@example.com"}), http.StatusOK)
+	_, link = f.mailTo("lin@example.com")
+	token := link.Query().Get("token")
+	appScoped := f.browser()
+	appScoped.appKey = f.pk
+	expectStatus(t, "console token at an app", appScoped.do("POST", "/v1/auth/password-reset/confirm", map[string]any{"token": token, "password": "new-builder-password-1"}), http.StatusUnauthorized)
+	expectStatus(t, "reset confirm", f.browser().do("POST", "/v1/builder/auth/password-reset/confirm", map[string]any{"token": token, "password": "new-builder-password-1"}), http.StatusOK)
+
+	stale := f.browser()
+	stale.bearer = oldToken
+	expectStatus(t, "bearer from before the reset", stale.do("GET", "/v1/builder/me", nil), http.StatusForbidden)
+	expectStatus(t, "refresh after reset", builder.do("POST", "/v1/builder/auth/refresh", nil), http.StatusUnauthorized)
+	expectStatus(t, "new password", f.browser().do("POST", "/v1/builder/auth/login", map[string]any{"email": "lin@example.com", "password": "new-builder-password-1"}), http.StatusOK)
+}
+
+// Verification proves an inbox, not who chose the password: an attacker can
+// pre-register victim@ and the victim may still open the verification link.
+// OAuth must keep refusing to adopt any password account.
+func TestIntegrationOAuthNeverAdoptsAVerifiedPasswordAccount(t *testing.T) {
+	h := newHarness(t, map[string]VerifiedIdentity{"victim": {Subject: "gh-victim", Email: "victim@example.com", EmailVerified: true}})
+	h.browser().passwordBuilder("victim@example.com")
+	if _, err := h.db.Collection("_users").UpdateOne(h.ctx, bson.M{"email": "victim@example.com"}, bson.M{"$set": bson.M{"emailVerified": true}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.browser().socialLogin("victim", "/console").Query().Get("oauth_error"); got != "account_exists_link_required" {
+		t.Fatalf("oauth_error = %q, want account_exists_link_required", got)
 	}
 }

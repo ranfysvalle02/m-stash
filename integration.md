@@ -95,9 +95,34 @@ curl -f "$API_URL/v1/auth/verify" \
   --header "Authorization: Bearer $TOKEN"
 ```
 
-The response contains `active: true` and verified `claims`, including `uid`, `appId`, and `expiresAt`. The endpoint rejects tokens belonging to another app. Find the app ID independently by signing in as the builder and matching `publishableKey` in `GET /v1/builder/apps`. Fail closed on any verification error; scope every external database query, update, delete, and vector search to the verified `uid`, never an unverified JWT payload.
+The response contains `active: true` and verified `claims`, including `uid`, `appId`, `emailVerified`, and `expiresAt`. The endpoint rejects tokens belonging to another app. Find the app ID independently by signing in as the builder and matching `publishableKey` in `GET /v1/builder/apps`. Fail closed on any verification error; scope every external database query, update, delete, and vector search to the verified `uid`, never an unverified JWT payload.
 
 A backend-for-frontend can proxy sign-in over HTTPS and keep the bearer token in a Secure, HttpOnly, SameSite cookie; protect state-changing requests against CSRF and apply per-client login limits. If caching verification, never cache past token expiry and consider delayed account-change detection. Signup/login bearer tokens last seven days and are not revoked by browser logout; verification of ordinary member tokens does not check whether the user was deleted. App owners can delete test users and their personal data under **Inspect data** in the console, but their existing bearer tokens remain valid until expiry. Browser cookie sessions have separate access tokens and CSRF-protected `POST /v1/auth/refresh` and `POST /v1/auth/logout` endpoints. Allow for slow cold starts. When testing token tampering, change a middle signature character or the payload: changing the final base64url character might only alter unused padding bits.
+
+## Email verification and password reset
+
+Available when the deployment configures email (`capabilities.email.enabled` in `/.well-known/m-stash.json`) and the app is not a sandbox; the request endpoints return `503` otherwise. Verification never gates sign-in, so you can adopt it without touching existing users. Confirm on an explicit user action, not on page load, so mail scanners that open links can't verify an address.
+
+```js
+// Resend a verification link to the signed-in user (no email = "me").
+await stash.requestEmailVerification();
+// Or, signed out: always answers generically, never revealing whether the account exists.
+await stash.requestEmailVerification({ email, redirectUrl: "https://myapp.example/verify" });
+
+// Forgot password.
+await stash.requestPasswordReset({ email, redirectUrl: "https://myapp.example/reset" });
+```
+
+Links land on this deployment's hosted `/verify-email` and `/reset-password` pages unless you pass `redirectUrl`, which must be one of the app's allowed origins. On your own page, read the `token` query parameter once, remove it from the address bar, and confirm it:
+
+```js
+const token = new URLSearchParams(location.search).get("token");
+history.replaceState(null, "", location.pathname);
+await stash.confirmEmailVerification({ token });            // ev_… links
+await stash.confirmPasswordReset({ token, password: next }); // pr_… links
+```
+
+Tokens are single use, bound to the app and the address they were sent to, and expire after 24 hours (`ev_`) or 1 hour (`pr_`). A reset sets the password, marks the email verified, and ends every refresh session; ordinary member bearer tokens still expire on their own schedule. `user.emailVerified` appears on signup, login, and confirm responses, and `claims.emailVerified` on `GET /v1/auth/verify`.
 
 ## Personal namespace API
 

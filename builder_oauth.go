@@ -81,8 +81,8 @@ func (app *application) loadControlPlaneUser(ctx context.Context, filter bson.M)
 
 // resolveOrProvisionBuilder maps a verified provider identity onto a builder:
 // a linked identity signs in; an OAuth-only builder with the same verified email
-// gains the identity; a password builder is never adopted (signup emails are
-// unverified, so that would hand the account to whoever registered it first);
+// gains the identity; a password builder is never adopted, verified or not
+// (that would hand the account to whoever registered it first);
 // otherwise a new free-plan builder is created, subject to the signup controls.
 func (app *application) resolveOrProvisionBuilder(ctx context.Context, verified VerifiedIdentity) (User, bool, error) {
 	identities := app.database.Collection(identityCollectionName)
@@ -135,13 +135,16 @@ func (app *application) resolveOrProvisionBuilder(ctx context.Context, verified 
 			return User{}, false, errBuilderSignupFull
 		}
 	}
+	now := time.Now().UTC()
 	builder := User{
-		ID:        bson.NewObjectID(),
-		AppID:     bson.NilObjectID,
-		Email:     verified.Email,
-		Role:      builderRole,
-		Plan:      freePlan,
-		CreatedAt: time.Now().UTC(),
+		ID:              bson.NewObjectID(),
+		AppID:           bson.NilObjectID,
+		Email:           verified.Email,
+		Role:            builderRole,
+		Plan:            freePlan,
+		EmailVerified:   true,
+		EmailVerifiedAt: &now,
+		CreatedAt:       now,
 	}
 	if _, err := app.database.Collection("_users").InsertOne(ctx, builder); err != nil {
 		return User{}, false, err
@@ -196,7 +199,7 @@ func (app *application) handleBuilderOAuthExchange(w http.ResponseWriter, r *htt
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":     token,
 		"isNewUser": ticket.IsNewUser,
-		"builder":   map[string]any{"id": builder.ID.Hex(), "email": builder.Email, "operator": builder.Role == operatorRole, "plan": builder.Plan},
+		"builder":   map[string]any{"id": builder.ID.Hex(), "email": builder.Email, "operator": builder.Role == operatorRole, "plan": builder.Plan, "emailVerified": builder.EmailVerified},
 	})
 }
 
@@ -301,8 +304,13 @@ func (app *application) builderAppOwner(w http.ResponseWriter, r *http.Request, 
 		}
 
 		// credentialsChangedAt also retires bearer tokens issued to the previous
-		// owner, which session revocation alone cannot reach.
-		if _, err := users.UpdateOne(ctx, bson.M{"_id": target.ID, "appId": appID}, bson.M{"$set": bson.M{"email": input.Email, "password": passwordHash, "credentialsChangedAt": time.Now().UTC()}}); err != nil {
+		// owner, which session revocation alone cannot reach. A new address has
+		// not been proven, so it must not inherit the old one's verification.
+		update := bson.M{"$set": bson.M{"email": input.Email, "password": passwordHash, "credentialsChangedAt": time.Now().UTC()}}
+		if target.Email != input.Email {
+			update["$unset"] = bson.M{"emailVerified": "", "emailVerifiedAt": ""}
+		}
+		if _, err := users.UpdateOne(ctx, bson.M{"_id": target.ID, "appId": appID}, update); err != nil {
 			if mongo.IsDuplicateKeyError(err) {
 				writeError(w, http.StatusConflict, "A member of this app already uses that email")
 				return

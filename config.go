@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/mail"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -55,6 +57,15 @@ type Config struct {
 	GitHubClientSecret string
 	GoogleClientID     string
 	GoogleClientSecret string
+	// Optional transactional email transport for email verification and password
+	// resets. Leave blank to keep email flows cleanly disabled.
+	EmailFrom    string
+	ResendAPIKey string
+	SMTPHost     string
+	SMTPPort     string
+	SMTPUser     string
+	SMTPPass     string
+	SMTPTLS      string
 	// BuilderSignupOpen enables self-serve builder account creation. When false,
 	// builder accounts can only be bootstrapped with the platform token.
 	BuilderSignupOpen       bool
@@ -182,6 +193,22 @@ func loadConfig() (Config, error) {
 	if err := validateOAuthPair("GOOGLE", googleClientID, googleClientSecret); err != nil {
 		return Config{}, err
 	}
+	emailFrom := strings.TrimSpace(getEnv("EMAIL_FROM", ""))
+	resendAPIKey := strings.TrimSpace(getEnv("RESEND_API_KEY", ""))
+	smtpHost := strings.TrimSpace(getEnv("SMTP_HOST", ""))
+	smtpPort := strings.TrimSpace(getEnv("SMTP_PORT", "587"))
+	if smtpPort == "" {
+		smtpPort = "587"
+	}
+	smtpUser := strings.TrimSpace(getEnv("SMTP_USER", ""))
+	smtpPass := getEnv("SMTP_PASS", "")
+	smtpTLS := strings.ToLower(strings.TrimSpace(getEnv("SMTP_TLS", "auto")))
+	if smtpTLS == "" {
+		smtpTLS = "auto"
+	}
+	if err := validateEmailConfig(emailFrom, resendAPIKey, smtpHost, smtpPort, smtpTLS, getEnv("PUBLIC_BASE_URL", "")); err != nil {
+		return Config{}, err
+	}
 	loadedConfig := Config{
 		Port:                getEnv("PORT", "4000"),
 		MongoURI:            getEnv("MONGO_URI", "mongodb://localhost:27017"),
@@ -219,6 +246,13 @@ func loadConfig() (Config, error) {
 		GitHubClientSecret: githubClientSecret,
 		GoogleClientID:     googleClientID,
 		GoogleClientSecret: googleClientSecret,
+		EmailFrom:          emailFrom,
+		ResendAPIKey:       resendAPIKey,
+		SMTPHost:           smtpHost,
+		SMTPPort:           smtpPort,
+		SMTPUser:           smtpUser,
+		SMTPPass:           smtpPass,
+		SMTPTLS:            smtpTLS,
 
 		BuilderSignupOpen:       builderSignupOpen,
 		BuilderSignupDailyLimit: builderSignupDailyLimit,
@@ -341,6 +375,43 @@ func validateBootstrapAdminCredentials(email, password string) (string, error) {
 func validateOAuthPair(provider, clientID, clientSecret string) error {
 	if (clientID == "") != (clientSecret == "") {
 		return fmt.Errorf("%s_CLIENT_ID and %s_CLIENT_SECRET must be set together", provider, provider)
+	}
+	return nil
+}
+
+// validateEmailConfig checks an email transport is complete. PUBLIC_BASE_URL is
+// required because emailed links must never be built from the request's Host
+// header, which a caller controls: a spoofed host would mail real users a
+// genuine-looking link that hands their reset token to an attacker.
+func validateEmailConfig(emailFrom, resendAPIKey, smtpHost, smtpPort, smtpTLS, publicBaseURL string) error {
+	if resendAPIKey == "" && smtpHost == "" {
+		return nil
+	}
+	if emailFrom == "" {
+		return errors.New("EMAIL_FROM is required when RESEND_API_KEY or SMTP_HOST is configured")
+	}
+	if base, err := url.Parse(strings.TrimSpace(publicBaseURL)); err != nil || (base.Scheme != "https" && base.Scheme != "http") || base.Host == "" {
+		return errors.New("PUBLIC_BASE_URL (e.g. https://m-stash.example) is required when email is configured, so emailed links always point at this deployment")
+	}
+	if strings.ContainsAny(emailFrom, "\r\n") {
+		return errors.New("EMAIL_FROM must not contain newline characters")
+	}
+	if _, err := mail.ParseAddress(emailFrom); err != nil {
+		return fmt.Errorf("EMAIL_FROM must be a valid email address: %w", err)
+	}
+	if smtpHost != "" {
+		if strings.ContainsAny(smtpHost, "\r\n") {
+			return errors.New("SMTP_HOST must not contain newline characters")
+		}
+		portNum, err := strconv.Atoi(smtpPort)
+		if err != nil || portNum < 1 || portNum > 65535 {
+			return errors.New("SMTP_PORT must be a valid TCP port (1-65535)")
+		}
+		switch smtpTLS {
+		case "auto", "starttls", "smtps", "none":
+		default:
+			return errors.New("SMTP_TLS must be auto, starttls, smtps, or none")
+		}
 	}
 	return nil
 }
