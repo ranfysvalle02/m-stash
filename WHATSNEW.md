@@ -11,6 +11,45 @@ where it touches runtime behavior, gated behind a default-safe toggle); a
 
 ---
 
+## [v1.46.0](https://github.com/ranfysvalle02/m-stash/releases/tag/v1.46.0) — Instant token revocation and open-by-default apps · 2026-12-06
+
+Two changes that make m-stash both safer and faster to start with.
+
+- **Resets and deletions retire every token.** A password reset, or deleting
+  a user from **Inspect data**, now retires every bearer token issued before
+  it, for ordinary members as well as admins, builders, and operators.
+  Previously member tokens stayed valid for up to seven days. Privileged tokens
+  are still checked against the database on every request. Member checks go
+  through a short per-server cache, so they cost no extra database read on the
+  hot path: the server that handles the change cuts tokens off immediately, and
+  other replicas within 30 seconds. If the database is unreachable and nothing
+  is cached, the token is refused rather than trusted.
+- **New apps work from anywhere.** An app with no **Allowed browser origins**
+  now accepts browser requests from any website, even on deployments that set
+  `ALLOWED_ORIGINS`, so localhost, CodePen, and preview deploys work the moment
+  the app exists. Open apps never allow credentialed (cookie) cross-origin
+  requests from other sites (the deployment's own `ALLOWED_ORIGINS` keep their
+  cookie sessions), every call still needs a bearer token, and the server still scopes
+  every record to that token's user. Sign-in redirects and email `redirectUrl`s
+  are not opened up: an open app adds only `localhost`, so one-time codes and
+  reset tokens can't be sent to another site.
+- **Lock down before launch, with a clear nudge.** The console marks each app
+  **Open to any website** (and explains the risk: other sites could embed your
+  sign-up or spend your quota) or **Locked to N sites**. The setup checklist,
+  embed guide, `.env` template, build kit, SKILL.md, `llms.txt`, README, and
+  tutorials all point builders to list their domains before launch.
+
+**Upgrade notes:** `ALLOWED_ORIGINS` now restricts deployment-level routes
+(builder console, admin, platform API) and keeps credentialed cookie sessions
+for those first-party origins; it no longer restricts apps. On deployments
+that set it, apps with no origins of their own become reachable from any
+website with bearer tokens. Review
+your apps in the console and add origins to any that should stay restricted.
+Member bearer tokens issued before a past reset or for since-deleted users stop
+working after upgrading.
+
+---
+
 ## [v1.45.0](https://github.com/ranfysvalle02/m-stash/releases/tag/v1.45.0) — Email verification and password reset · 2026-12-05
 
 The biggest production gap in m-stash auth, closed without touching a single

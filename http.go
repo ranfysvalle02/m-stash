@@ -44,8 +44,8 @@ func (app *application) corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 		allowed := false
 		allowedOrigins := app.config.AllowedOrigins
 		record, appResolved := appFromContext(r.Context())
-		if appResolved && len(record.AllowedOrigins) > 0 {
-			allowedOrigins = record.AllowedOrigins
+		if appResolved {
+			allowedOrigins = app.appBrowserOrigins(record)
 		}
 
 		w.Header().Add("Vary", "Origin")
@@ -99,6 +99,26 @@ func (app *application) corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+// appBrowserOrigins is the browser-origin policy for an app's API routes.
+// Listing origins locks the app to exactly those. An app that hasn't listed
+// any is open to every origin, so a new app works from localhost, CodePen, or
+// any host the moment it is created; that wildcard never grants credentials
+// (no cross-site cookies), so callers present a bearer token and the server
+// still scopes every record to it. The deployment's own ALLOWED_ORIGINS are
+// listed first so its first-party front ends keep credentialed cookie sessions.
+func (app *application) appBrowserOrigins(record *AppRecord) []string {
+	if len(record.AllowedOrigins) > 0 {
+		return record.AllowedOrigins
+	}
+	origins := make([]string, 0, len(app.config.AllowedOrigins)+1)
+	for _, origin := range app.config.AllowedOrigins {
+		if origin != "*" {
+			origins = append(origins, origin)
+		}
+	}
+	return append(origins, "*")
 }
 
 // firstPartyOriginContextKey marks routes that accept this deployment's own

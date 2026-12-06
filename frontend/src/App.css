@@ -601,7 +601,14 @@ input, textarea { transition: border-color .2s ease, box-shadow .25s ease, backg
 .console-claim h2 { color: var(--text); margin: 0; }
 .console-claim > p { color: var(--muted); font-size: .88rem; line-height: 1.55; margin: 0; }
 .console-claim code { background: rgba(3, 17, 23, .72); border-radius: 4px; color: var(--mongo); font-family: var(--font-mono); font-size: .82em; padding: .05rem .35rem; }
-.console-origin-warn { align-items: center; color: var(--yellow); display: inline-flex; font-size: .76rem; gap: .35rem; margin: .4rem 0 0; }
+.console-origin-status { align-items: flex-start; border-radius: 8px; display: flex; font-size: .76rem; gap: .45rem; line-height: 1.45; margin: .55rem 0 0; max-width: 34rem; padding: .45rem .65rem; }
+.console-origin-status svg { flex: 0 0 auto; margin-top: .1rem; }
+.console-origin-status strong { font-weight: 700; }
+.console-origin-status.open { background: rgba(255, 225, 107, .08); border: 1px solid rgba(255, 225, 107, .35); color: var(--muted); }
+.console-origin-status.open svg, .console-origin-status.open strong { color: var(--yellow); }
+.console-origin-status.locked { background: rgba(66, 245, 141, .07); border: 1px solid rgba(66, 245, 141, .3); color: var(--muted); }
+.console-origin-status.locked svg, .console-origin-status.locked strong { color: var(--mongo); }
+.console-app-manage small code { font-family: var(--font-mono); font-size: .95em; }
 .console-usage-bars { display: grid; gap: .45rem; margin-top: .6rem; max-width: 24rem; }
 .console-usage-bar { display: grid; gap: .2rem; }
 .console-usage-bar-label { color: var(--muted); font-size: .72rem; }

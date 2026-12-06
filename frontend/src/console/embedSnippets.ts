@@ -179,7 +179,7 @@ export function integrationDoc(base: string, pk: string, appName: string): strin
     `- NEVER put a secret key (\`sk_...\`) in browser code. It is server-only.`,
     `- The server scopes every record to the token's user. Don't add client-side owner checks or work around a 401/403.`,
     `- Use \`increment\` for counters; never read-modify-write.`,
-    `- The page's origin must be in the app's **Allowed browser origins** (m-stash console), or requests fail with 403 "Origin … is not allowed".`,
+    `- A new app accepts any browser origin. Once **Allowed browser origins** are set in the m-stash console, the page's origin must be listed, or requests fail with 403 "Origin … is not allowed".`,
     ``,
   ].join("\n")
 }

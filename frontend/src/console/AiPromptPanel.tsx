@@ -202,7 +202,8 @@ export function AiPromptPanel({ app, apiBase, onAddOrigin }: AiPromptPanelProps)
         `# NEVER commit a real secret key or ship it to the browser.`,
         `# M_STASH_SECRET_KEY=sk_...`,
         ``,
-        `# Your app's browser origin (add it under "Allowed browser origins").`,
+        `# Your app's browser origin. New apps accept any origin; list yours under`,
+        `# "Allowed browser origins" in the console before you launch.`,
         `# APP_ORIGIN=${origin}`,
       ].join("\n"),
     [app.displayName, apiBase, pk, origin],
@@ -234,8 +235,20 @@ export function AiPromptPanel({ app, apiBase, onAddOrigin }: AiPromptPanelProps)
   const originAdded = (app.allowedOrigins ?? []).includes(origin)
   const checklist: { label: string; done: boolean; hint: string }[] = [
     { label: "App enabled", done: app.active, hint: "Your publishable key is live." },
-    { label: "Browser origins locked down", done: originLocked, hint: "Add your site so the key can't be used from anywhere." },
-    { label: "Dev origin allow-listed", done: originAdded, hint: `Add ${origin} to allowed origins while you build.` },
+    {
+      label: "Browser origins locked down",
+      done: originLocked,
+      hint: originLocked
+        ? "Only your listed sites can use this key in a browser."
+        : "Open to any website for now. Add your production domain before launch so other sites can't reuse your sign-up.",
+    },
+    {
+      label: "Dev origin works",
+      done: originAdded || !originLocked,
+      hint: originLocked
+        ? `Add ${origin} to allowed origins while you build.`
+        : "Open apps accept localhost already, so there's nothing to set up while you build.",
+    },
     { label: "Secret key kept server-side", done: false, hint: "Only the sk_ key belongs on a trusted server, never the browser." },
   ]
 
@@ -285,7 +298,12 @@ export function AiPromptPanel({ app, apiBase, onAddOrigin }: AiPromptPanelProps)
           <p className="eyebrow">
             <Globe aria-hidden="true" size={14} /> Dev origin
           </p>
-          <p>Pick where your app runs in development. It fills the <code>.env</code> and can be allow-listed in one click.</p>
+          <p>
+            Pick where your app runs in development. It fills the <code>.env</code>
+            {originLocked
+              ? " and can be allow-listed in one click."
+              : ". Your app is open to any website, so it works already; allow-listing starts restricting the app to the origins you list."}
+          </p>
         </div>
         <div className="ai-origin-chips">
           {chips.map((value) => (

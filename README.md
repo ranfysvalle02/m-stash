@@ -166,6 +166,12 @@ Every m-stash app is either a **sandbox** (no owner, expires, tight limits, carr
 
 > **Note:** verification never gates sign-in. With email configured (see below), every new password account — app user or builder — is mailed a verification link and can reset a forgotten password, but unverified accounts still sign in. The `BUILDER_SIGNUP` flag, the per-IP and daily signup caps, and the free-tier quotas remain the controls on who can open an account.
 
+## Browser origins: open by default, lock down before launch
+
+A new app works from anywhere the moment you create it: localhost, CodePen, a preview deploy, your production domain. Until you list **Allowed browser origins** in the console, the app accepts browser requests from any origin.
+
+That's safe by construction for your users' data: an open app never allows credentialed (cookie) cross-origin requests except from the deployment's own `ALLOWED_ORIGINS`, every call still needs a bearer token, and the server scopes every record to that token's user. What an open app doesn't stop is **another website embedding your app's sign-up and login**, which can be used for look-alike phishing pages or to spend your user and record quotas. So the console shows open apps with a clear badge and a nudge. Before launch, list your domains (one per line, including any localhost port you still use), and the app accepts only those. Sign-in redirects (`redirect_uri`) and email `redirectUrl`s are never opened up; an open app adds only `localhost`, so one-time codes can't be sent to someone else's site.
+
 ## Email verification and password reset
 
 Optional and off until you configure a transport. Set `EMAIL_FROM` and `PUBLIC_BASE_URL`, plus either `RESEND_API_KEY` (Resend's HTTP API) or `SMTP_HOST` (any SMTP relay; Resend wins if both are set). Both adapters are Go standard library, with no new dependencies.
@@ -176,7 +182,7 @@ Optional and off until you configure a transport. Set `EMAIL_FROM` and `PUBLIC_B
 - **No open relay.** Sandboxes are anonymous, so they can't send mail; email works once an app is kept (claimed) or provisioned.
 - **Single-use, bound tokens.** Links carry an `ev_` (24 h) or `pr_` (1 h) token stored only as a SHA-256 hash with a TTL index. A token is bound to its app, its purpose, and the address it was sent to; requesting a new link retires the old one.
 - **Where links land.** By default, on this deployment's hosted `/verify-email` and `/reset-password` pages, which work for any app. Verification takes an explicit click, so mail scanners that open links can't confirm an address. Pass `redirectUrl` to land on your own page instead; it must be one of the app's allowed origins, and your page posts the `token` query parameter to the matching `…/confirm` endpoint.
-- **What a reset does.** It sets the new password, marks the email verified, ends every refresh session, and retires privileged (admin, builder, operator) bearer tokens issued before it. Ordinary member bearer tokens are stateless and expire on their own schedule (seven days).
+- **What a reset does.** It sets the new password, marks the email verified, ends every refresh session, and retires every bearer token issued before it, for members and admins alike.
 
 ## Configuration
 
@@ -194,7 +200,7 @@ Optional and off until you configure a transport. Set `EMAIL_FROM` and `PUBLIC_B
 | `SMTP_TLS` | No | `auto` (default: implicit TLS on port 465, otherwise STARTTLS when offered), `starttls` (require it), `smtps` (implicit TLS), or `none` (local dev relays only). |
 | `PLATFORM_TOKEN` | Yes | At least 32 characters; authorizes `POST /v1/apps` to provision applications. |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Per app | Supplied in the `POST /v1/apps` body (not as environment variables) to create that app's administrator. |
-| `ALLOWED_ORIGINS` | No | Comma-separated default allowed browser origins. Each app may also carry its own `allowedOrigins`. Blank or unset logs a startup warning and currently permits all origins for early development. |
+| `ALLOWED_ORIGINS` | No | Comma-separated first-party browser origins. They restrict deployment-level routes (builder console, admin, platform API) and keep credentialed cookie sessions on apps that list no origins of their own. App routes otherwise follow each app's **Allowed browser origins**; an app with none is open to any website (bearer tokens only). Blank or unset permits all origins for deployment routes and logs a startup note. |
 | `METRICS_TOKEN` | No | Enables protected Prometheus metrics when at least 32 characters. |
 | `SESSION_COOKIE_SECURE` | No | Set `true` behind HTTPS. |
 | `DEMO_DATA` | No | Seeds a storytelling public demo into `/public` on boot. Default `on`; set `off` for a clean deployment. |
@@ -241,8 +247,8 @@ The production UI is embedded in the Go binary, so the Go build consumes `fronte
 
 | Command | What it covers |
 | --- | --- |
-| `make test` | Go unit tests: validation, prompts, skills, tutorials, stats cache, token rules, the query/filter allow-list, the `PATCH` verb compiler, the SSE scope filter, tenant-URI encryption, email config validation, and the Resend and SMTP adapters (header encoding and injection, STARTTLS enforcement). No database needed. |
+| `make test` | Go unit tests: validation, prompts, skills, tutorials, stats cache, token rules, the query/filter allow-list, the `PATCH` verb compiler, the SSE scope filter, tenant-URI encryption, email config validation, the Resend and SMTP adapters (header encoding and injection, STARTTLS enforcement), the token-revocation cache, and open-app CORS (any origin, never credentials). No database needed. |
 | `make test-ui` | Frontend unit tests (Vitest): keep links and claim-token handling, console sign-in return, link routing. |
-| `make test-integration` | The real HTTP handler against a real MongoDB replica set: builder social sign-in, keeping a sandbox, owner login reset, token revocation, deleted-builder recovery, the vibe ledger and funnel, build-kit privacy, secret-key write-only, public stats, `?upsert=1` and the extended `PATCH` verbs, list query params, the public feed, idempotent reactions, owner-scoped export privacy, and email verification and password reset (non-enumeration, token binding, session revocation, hosted-page origins, Host-header spoofing, sandbox relay, OAuth never adopting a password account). Starts a throwaway replica set in Docker, or uses `MSTASH_TEST_MONGO_URI`. |
+| `make test-integration` | The real HTTP handler against a real MongoDB replica set: builder social sign-in, keeping a sandbox, owner login reset, token revocation, deleted-builder recovery, the vibe ledger and funnel, build-kit privacy, secret-key write-only, public stats, `?upsert=1` and the extended `PATCH` verbs, list query params, the public feed, idempotent reactions, owner-scoped export privacy, and email verification and password reset (non-enumeration, token binding, session revocation, hosted-page origins, Host-header spoofing, sandbox relay, OAuth never adopting a password account), and bearer-token revocation after a reset or user deletion. Starts a throwaway replica set in Docker, or uses `MSTASH_TEST_MONGO_URI`. |
 
 Integration tests skip themselves when `MSTASH_TEST_MONGO_URI` is unset, so `go test ./...` stays offline. CI starts a replica set and runs all three on every push.

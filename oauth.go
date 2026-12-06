@@ -232,8 +232,8 @@ func (app *application) oauthCallbackURL(r *http.Request, provider string) strin
 
 // validateOAuthRedirect returns a safe post-login redirect target, rejecting any
 // origin that isn't this deployment, an explicit allowed origin, or a localhost
-// dev origin for sandboxes / wildcard-CORS apps. A wildcard never permits an
-// arbitrary external redirect host.
+// dev origin for sandboxes, open apps, and wildcard-CORS apps. Open CORS never
+// permits an arbitrary external redirect host: that would leak the one-time code.
 func (app *application) validateOAuthRedirect(r *http.Request, record *AppRecord, redirectURI string) (string, error) {
 	redirectURI = strings.TrimSpace(redirectURI)
 	if redirectURI == "" {
@@ -261,7 +261,10 @@ func (app *application) validateOAuthRedirect(r *http.Request, record *AppRecord
 			return redirectURI, nil
 		}
 	}
-	if (record.Sandbox || wildcard) && isLocalhostOrigin(parsed) {
+	// Open apps (no listed origins) also return to localhost so local
+	// development works before any origin is configured. The code lands on the
+	// user's own machine, never a remote host.
+	if (record.Sandbox || wildcard || len(record.AllowedOrigins) == 0) && isLocalhostOrigin(parsed) {
 		return redirectURI, nil
 	}
 	return "", errOAuthRedirectBlocked

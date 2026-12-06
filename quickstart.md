@@ -11,7 +11,7 @@ Deploy m-stash once to give an application two server-enforced data scopes: pers
 5. Set a 32-character-or-longer `PLATFORM_TOKEN`. It authorizes provisioning new applications through `POST /v1/apps`.
 6. Using a custom domain? Add it under the service's **Settings → Custom Domains** and set `PUBLIC_BASE_URL` to it (for example `https://m-stash.com`) once the domain resolves and serves HTTPS. Share links, canonical tags, and the sitemap then use that origin, and UI pages on the `*.onrender.com` host redirect there. Update any OAuth provider callback URLs to the new origin too.
 
-Render sets secure cookies and trusted-proxy behavior for its HTTPS edge. Configure exact `ALLOWED_ORIGINS` (globally, or per app) before using browser authentication from a different origin.
+Render sets secure cookies and trusted-proxy behavior for its HTTPS edge. New apps accept browser requests from any origin so you can start building immediately; list each app's domains under **Allowed browser origins** in the console before launch. `ALLOWED_ORIGINS` restricts the deployment's own console, admin, and platform routes, and names first-party front ends that keep cookie sessions.
 
 ## 2. Provision an application
 

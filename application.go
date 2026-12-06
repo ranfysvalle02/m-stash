@@ -32,6 +32,8 @@ type application struct {
 	emailSender EmailSender
 	// emailJobs tracks background deliveries so graceful shutdown can drain them.
 	emailJobs sync.WaitGroup
+	// accountStates caches member account state for bearer-token revocation.
+	accountStates *accountStateCache
 	// oauthAdapters holds one entry per configured social-login provider. It is
 	// empty when no OAuth credentials are set, which disables the feature cleanly.
 	oauthAdapters map[string]OAuthAdapter
@@ -70,6 +72,7 @@ func newApplication(appConfig Config, database *mongo.Database, client *mongo.Cl
 		logger:        slog.New(slog.NewJSONHandler(os.Stdout, nil)),
 		appCache:      newAppKeyCache(30 * time.Second),
 		tenantClients: newTenantClientCache(),
+		accountStates: newAccountStateCache(),
 	}
 	app.oauthAdapters = newOAuthAdapters(appConfig)
 	app.emailSender = newEmailSender(appConfig)

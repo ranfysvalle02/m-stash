@@ -522,7 +522,7 @@ func vibeStarterReadme(record *vibeShareRecord, baseURL string, claimed bool) st
 		}
 		fmt.Fprintf(&b, "1. Open %s/console and claim this app (or paste its publishable key). You keep every user and record already created.\n", baseURL)
 		b.WriteString("2. That's it — the same `pk_…` now points at your own live app, under your control.\n")
-		b.WriteString("3. (Optional) Set allowed origins and rotate the secret key from the console.\n\n")
+		b.WriteString("3. Before launch, list your domains under **Allowed browser origins** (until then the app accepts any website), and rotate the secret key from the console.\n\n")
 		b.WriteString("Nothing secret lives in this folder. The publishable key only names an app; m-stash enforces ownership and visibility on the server for every request, so it is safe to ship in frontend code.\n\n")
 	}
 

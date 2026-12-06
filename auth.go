@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/mail"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -142,7 +143,7 @@ func (app *application) claimsFromRequest(r *http.Request) (*Claims, authenticat
 	if appID, ok := appIDFromContext(r.Context()); ok && claims.AppID != appID.Hex() {
 		return nil, "", &authFailure{http.StatusForbidden, "Token does not belong to this application"}
 	}
-	if current, checkErr := app.privilegedTokenCurrent(r.Context(), claims); checkErr != nil {
+	if current, checkErr := app.tokenCurrent(r.Context(), claims); checkErr != nil {
 		return nil, "", &authFailure{http.StatusServiceUnavailable, "Could not verify session"}
 	} else if !current {
 		return nil, "", &authFailure{http.StatusForbidden, "Invalid or expired token"}
@@ -391,36 +392,146 @@ func (app *application) handleTokenVerification(w http.ResponseWriter, r *http.R
 	})
 }
 
-// privilegedTokenCurrent re-checks tokens for roles that can write data other
-// people read (app admin, builder, operator). Bearer tokens are stateless and
-// live for days, so without this a replaced owner or reset password would keep
-// working until expiry. A deleted account, or one whose credentials changed
-// after the token was issued, is refused. Ordinary member tokens skip the read.
-func (app *application) privilegedTokenCurrent(ctx context.Context, claims *Claims) (bool, error) {
+// tokenCurrent re-checks a bearer token against its account. Tokens are
+// stateless and live for days, so without this a reset password, a replaced
+// owner, or a deleted user would keep working until expiry. A token is refused
+// when its account is gone or its credentials changed after it was issued.
+//
+// Roles that can write data other people read (app admin, builder, operator)
+// are read fresh on every request so they are cut off at once. Members go
+// through a short per-instance cache: the replica that handles a reset or
+// deletion evicts at once, and every other replica within accountStateTTL.
+func (app *application) tokenCurrent(ctx context.Context, claims *Claims) (bool, error) {
 	if app.database == nil {
-		return true, nil
-	}
-	switch claims.Role {
-	case "admin", builderRole, operatorRole:
-	default:
 		return true, nil
 	}
 	userID, err := bson.ObjectIDFromHex(claims.UID)
 	if err != nil {
 		return false, nil
 	}
+	cacheable := !isPrivilegedRole(claims.Role)
+	now := time.Now()
+	var generation uint64
+	if cacheable {
+		if state, ok := app.accountStates.get(userID, now); ok {
+			return state.current(claims.IssuedAt), nil
+		}
+		generation = app.accountStates.generation()
+	}
 	var account struct {
 		CredentialsChangedAt *time.Time `bson:"credentialsChangedAt"`
 	}
 	err = app.database.Collection("_users").FindOne(ctx, bson.M{"_id": userID},
 		options.FindOne().SetProjection(bson.M{"credentialsChangedAt": 1})).Decode(&account)
+	state := accountState{exists: true, credentialsChangedAt: account.CredentialsChangedAt}
 	if errors.Is(err, mongo.ErrNoDocuments) {
-		return false, nil
-	}
-	if err != nil {
+		state = accountState{}
+	} else if err != nil {
+		// Fail closed: an unreachable database never lets a token through.
 		return false, err
 	}
-	return tokenSurvivesReset(claims.IssuedAt, account.CredentialsChangedAt), nil
+	if cacheable {
+		app.accountStates.put(userID, state, now, generation)
+	}
+	return state.current(claims.IssuedAt), nil
+}
+
+func isPrivilegedRole(role string) bool {
+	return role == "admin" || role == builderRole || role == operatorRole
+}
+
+// accountStateTTL bounds how long another replica may honor a member token
+// after its account is reset or deleted.
+const (
+	accountStateTTL        = 30 * time.Second
+	accountStateMaxEntries = 50_000
+)
+
+// accountState is what tokenCurrent needs to know about an account.
+type accountState struct {
+	exists               bool
+	credentialsChangedAt *time.Time
+}
+
+func (state accountState) current(iat *jwt.NumericDate) bool {
+	return state.exists && tokenSurvivesReset(iat, state.credentialsChangedAt)
+}
+
+// accountStateCache memoizes accountState per user for member tokens. A nil
+// cache is valid and caches nothing.
+type accountStateCache struct {
+	mu      sync.Mutex
+	entries map[bson.ObjectID]cachedAccountState
+	// evictions counts evict calls. A reader snapshots it before its database
+	// read and put discards the result if any eviction happened meanwhile, so a
+	// read that raced a reset or deletion can't restore the old state.
+	evictions uint64
+}
+
+type cachedAccountState struct {
+	state   accountState
+	expires time.Time
+}
+
+func newAccountStateCache() *accountStateCache {
+	return &accountStateCache{entries: map[bson.ObjectID]cachedAccountState{}}
+}
+
+func (cache *accountStateCache) get(userID bson.ObjectID, now time.Time) (accountState, bool) {
+	if cache == nil {
+		return accountState{}, false
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	entry, ok := cache.entries[userID]
+	if !ok || !now.Before(entry.expires) {
+		return accountState{}, false
+	}
+	return entry.state, true
+}
+
+// generation is the snapshot a reader takes before reading the database.
+func (cache *accountStateCache) generation() uint64 {
+	if cache == nil {
+		return 0
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	return cache.evictions
+}
+
+func (cache *accountStateCache) put(userID bson.ObjectID, state accountState, now time.Time, generation uint64) {
+	if cache == nil {
+		return
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.evictions != generation {
+		return
+	}
+	if len(cache.entries) >= accountStateMaxEntries {
+		for id, entry := range cache.entries {
+			if !now.Before(entry.expires) {
+				delete(cache.entries, id)
+			}
+		}
+		// Still full of live entries: start over rather than grow without bound.
+		if len(cache.entries) >= accountStateMaxEntries {
+			cache.entries = map[bson.ObjectID]cachedAccountState{}
+		}
+	}
+	cache.entries[userID] = cachedAccountState{state: state, expires: now.Add(accountStateTTL)}
+}
+
+// evict forgets a user so this replica sees a reset or deletion immediately.
+func (cache *accountStateCache) evict(userID bson.ObjectID) {
+	if cache == nil {
+		return
+	}
+	cache.mu.Lock()
+	delete(cache.entries, userID)
+	cache.evictions++
+	cache.mu.Unlock()
 }
 
 // tokenSurvivesReset reports whether a token issued at iat is still valid

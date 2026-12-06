@@ -587,6 +587,7 @@ func (app *application) handlePasswordResetConfirm(w http.ResponseWriter, r *htt
 		writeError(w, http.StatusUnauthorized, "Password reset link is invalid or has expired")
 		return
 	}
+	app.accountStates.evict(token.UserID)
 	app.revokeAllUserSessions(ctx, token.UserID, now)
 	writeJSON(w, http.StatusOK, map[string]any{"reset": true})
 }

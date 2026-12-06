@@ -217,6 +217,8 @@ func (app *application) deleteAppUserCascade(ctx context.Context, appID, userID 
 		DeleteOne(ctx, bson.M{"_id": userID, "appId": appID}); err != nil {
 		return false, err
 	}
+	// Retire the user's bearer tokens on this replica now, not at cache expiry.
+	app.accountStates.evict(userID)
 	return true, nil
 }
 

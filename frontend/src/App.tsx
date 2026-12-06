@@ -10,7 +10,6 @@ import {
   type Ref,
 } from "react";
 import {
-  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
@@ -5413,6 +5412,7 @@ function ClaimSandboxDialog({
           <label>
             Site origin (optional)
             <input onChange={(event) => setOrigin(event.target.value)} placeholder="https://app.example.com" value={origin} />
+            <small>Leave empty to keep the app open to any website while you build.</small>
           </label>
         </div>
         {error && (
@@ -5902,7 +5902,10 @@ function ConsoleAppRow({
     }
   }, [highlight]);
 
-  const allowsAnyOrigin = (app.allowedOrigins ?? []).length === 0 || (app.allowedOrigins ?? []).includes("*");
+  // An app with no listed origins (or "*") is open to every website: great
+  // for getting started, but anyone can then embed its sign-up on their page.
+  const listedOrigins = (app.allowedOrigins ?? []).filter((value) => value && value !== "*");
+  const allowsAnyOrigin = listedOrigins.length === 0 || (app.allowedOrigins ?? []).includes("*");
 
   const connectSnippet = [
     `const API_URL = "${window.location.origin}";`,
@@ -6049,9 +6052,22 @@ function ConsoleAppRow({
             </span>
             {usage?.limits ? <UsageBars usage={usage} limits={usage.limits} /> : null}
           </button>
-          {allowsAnyOrigin && (
-            <p className="console-origin-warn">
-              <AlertTriangle aria-hidden="true" size={13} /> Any origin can use this key in a browser. Add your site below to lock it down.
+          {allowsAnyOrigin ? (
+            <p className="console-origin-status open">
+              <Globe2 aria-hidden="true" size={14} />
+              <span>
+                <strong>Open to any website</strong> — perfect while you build. Before
+                you launch, add your domains below so other sites can&rsquo;t reuse
+                your sign-up or spend your quota.
+              </span>
+            </p>
+          ) : (
+            <p className="console-origin-status locked">
+              <ShieldCheck aria-hidden="true" size={14} />
+              <span>
+                <strong>Locked to {listedOrigins.length} site{listedOrigins.length === 1 ? "" : "s"}</strong>
+                {" "}— only {listedOrigins.length === 1 ? "this origin" : "these origins"} can use this key in a browser.
+              </span>
             </p>
           )}
           <div className="console-embed-line">
@@ -6085,7 +6101,10 @@ function ConsoleAppRow({
             spellCheck={false}
             value={origins}
           />
-          <small>One origin per line. Leave empty to use the deployment default.</small>
+          <small>
+            One origin per line, like <code>https://myapp.com</code>. Leave empty to stay
+            open to any website while you build; list your domains before launch.
+          </small>
         </label>
         <div className="console-app-actions">
           <button
@@ -6235,11 +6254,9 @@ function ConsoleAppRow({
                 pk={app.publishableKey}
                 appName={app.displayName}
                 originNote={
-                  (app.allowedOrigins ?? []).includes("*")
-                    ? "This app accepts any origin, so the demo runs from localhost or CodePen as-is. Lock origins down before you launch."
-                    : (app.allowedOrigins ?? []).length === 0
-                      ? "This app uses the deployment's default origins. If the page reports an origin error, add where it runs above (for example http://localhost:5173, or https://cdpn.io for CodePen)."
-                      : "This app only accepts its allowed origins above. Add where the page runs (for example http://localhost:5173, or https://cdpn.io for CodePen) first."
+                  allowsAnyOrigin
+                    ? "This app is open to any website, so the demo runs from localhost or CodePen as-is. Add your domains under Allowed browser origins before you launch."
+                    : "This app only accepts its allowed origins above. Add where the page runs (for example http://localhost:5173, or https://cdpn.io for CodePen) first."
                 }
               />
             ) : connectTab === "run" ? (

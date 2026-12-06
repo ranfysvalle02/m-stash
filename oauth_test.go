@@ -32,6 +32,7 @@ func TestValidateOAuthRedirect(t *testing.T) {
 
 	liveRecord := &AppRecord{AllowedOrigins: []string{"https://tenant.example"}}
 	sandboxRecord := &AppRecord{Sandbox: true, AllowedOrigins: []string{"*"}}
+	openRecord := &AppRecord{}
 
 	cases := []struct {
 		name     string
@@ -47,6 +48,8 @@ func TestValidateOAuthRedirect(t *testing.T) {
 		{name: "external host rejected", record: liveRecord, input: "https://evil.example/callback", wantErr: true},
 		{name: "localhost rejected for live non-wildcard", record: liveRecord, input: "http://localhost:5173/login", wantErr: true},
 		{name: "localhost allowed for sandbox", record: sandboxRecord, input: "http://localhost:5173/login"},
+		{name: "localhost allowed for an open app", record: openRecord, input: "http://localhost:5173/login"},
+		{name: "open CORS never opens redirects", record: openRecord, input: "https://evil.example/callback", wantErr: true},
 		{name: "wildcard still rejects external host", record: sandboxRecord, input: "https://evil.example/login", wantErr: true},
 		{name: "garbage rejected", record: liveRecord, input: "::not a url::", wantErr: true},
 		{name: "scheme-relative rejected", record: liveRecord, input: "//evil.example/login", wantErr: true},

@@ -120,3 +120,50 @@ func TestSecurityHeadersTrustConfiguredForwardedHTTPS(t *testing.T) {
 		t.Fatal("HSTS was not set for trusted forwarded HTTPS")
 	}
 }
+
+// An app with no listed origins is open to every website, even when the
+// deployment restricts ALLOWED_ORIGINS, but never with credentials. The
+// deployment's own routes stay restricted.
+func TestOpenAppAcceptsAnyOriginWithoutCredentials(t *testing.T) {
+	app := newApplication(Config{AllowedOrigins: []string{"https://platform.example"}}, nil, nil)
+	app.appCache.put("pk_open", &AppRecord{ID: bson.NewObjectID()})
+	handler := app.Handler(nil)
+
+	for _, method := range []string{"OPTIONS", "GET"} {
+		req := httptest.NewRequest(method, "/v1/auth/verify?app=pk_open", nil)
+		req.Header.Set("Origin", "https://anything.example")
+		if method == "OPTIONS" {
+			req.Header.Set("Access-Control-Request-Method", "GET")
+			req.Header.Set("Access-Control-Request-Headers", "authorization")
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		if response.Header().Get("Access-Control-Allow-Origin") != "https://anything.example" {
+			t.Fatalf("%s: open app must accept any origin, got status %d", method, response.Code)
+		}
+		if response.Header().Get("Access-Control-Allow-Credentials") != "" {
+			t.Fatalf("%s: an open app must never allow credentialed (cookie) requests", method)
+		}
+		if response.Code == http.StatusForbidden {
+			t.Fatalf("%s: open app rejected the origin: %s", method, response.Body.String())
+		}
+	}
+
+	// The deployment's own front end keeps credentialed (cookie) sessions.
+	first := httptest.NewRequest("GET", "/v1/auth/verify?app=pk_open", nil)
+	first.Header.Set("Origin", "https://platform.example")
+	firstResponse := httptest.NewRecorder()
+	handler.ServeHTTP(firstResponse, first)
+	if firstResponse.Header().Get("Access-Control-Allow-Origin") != "https://platform.example" || firstResponse.Header().Get("Access-Control-Allow-Credentials") != "true" {
+		t.Fatalf("ALLOWED_ORIGINS front ends keep credentials on open apps, got %v", firstResponse.Header())
+	}
+
+	req := httptest.NewRequest("OPTIONS", "/v1/builder/me", nil)
+	req.Header.Set("Origin", "https://anything.example")
+	req.Header.Set("Access-Control-Request-Method", "GET")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("deployment routes keep following ALLOWED_ORIGINS, got %d", response.Code)
+	}
+}

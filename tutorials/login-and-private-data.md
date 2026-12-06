@@ -121,7 +121,7 @@ Open <http://localhost:8000>, sign up, and add a few notes. Then open a private 
 
 | You see | Fix |
 | --- | --- |
-| A CORS error in the console | Add `http://localhost:8000` under **Allowed browser origins** for the app in the console. Sandboxes from `/v1/try` allow every origin. |
+| A CORS error in the console | The app lists **Allowed browser origins** that don't include this page. Add `http://localhost:8000` there in the console. Apps with no listed origins, and sandboxes from `/v1/try`, allow every origin. |
 | `401 Unknown application key` | The key is wrong, or the sandbox expired. |
 | `403 Invalid or expired token` | Access tokens last 15 minutes by default. Log in again. |
 | `409 ... already exists` | That slug, email, or username is taken. |

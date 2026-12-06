@@ -586,6 +586,7 @@ func TestIntegrationPublicStatsCountOnlyLiveApps(t *testing.T) {
 type emailFixture struct {
 	*harness
 	mailer   *recordingEmailSender
+	appID    string
 	pk       string
 	otherPK  string
 	ownerApp *browser
@@ -609,7 +610,7 @@ func newEmailFixture(t *testing.T) *emailFixture {
 	other := builder.do("POST", "/v1/builder/apps", map[string]any{"slug": "other-email-app", "displayName": "Other"})
 	expectStatus(t, "create other app", other, http.StatusCreated)
 	return &emailFixture{
-		harness: h, mailer: mailer, ownerApp: builder,
+		harness: h, mailer: mailer, ownerApp: builder, appID: created.data()["id"].(string),
 		pk: created.data()["publishableKey"].(string), otherPK: other.data()["publishableKey"].(string),
 	}
 }
@@ -773,18 +774,38 @@ func TestIntegrationPasswordReset(t *testing.T) {
 		t.Fatalf("reset link = %s", link)
 	}
 
+	expectStatus(t, "member token works before the reset", member.do("GET", "/v1/auth/verify", nil), http.StatusOK)
+	time.Sleep(1100 * time.Millisecond) // JWT iat has one-second precision.
 	expectStatus(t, "short password keeps the link", anon.do("POST", "/v1/auth/password-reset/confirm", map[string]any{"token": token, "password": "short"}), http.StatusBadRequest)
 	expectStatus(t, "verification endpoint refuses a reset token", anon.do("POST", "/v1/auth/verify-email/confirm", map[string]any{"token": token}), http.StatusUnauthorized)
 	expectStatus(t, "confirm", anon.do("POST", "/v1/auth/password-reset/confirm", map[string]any{"token": token, "password": "brand-new-password-1"}), http.StatusOK)
 	expectStatus(t, "replay", anon.do("POST", "/v1/auth/password-reset/confirm", map[string]any{"token": token, "password": "another-password-12"}), http.StatusUnauthorized)
 
 	expectStatus(t, "sessions are revoked", member.do("POST", "/v1/auth/refresh", nil), http.StatusUnauthorized)
+	expectStatus(t, "member bearer token from before the reset", member.do("GET", "/v1/auth/verify", nil), http.StatusForbidden)
+	expectStatus(t, "member bearer token on data routes", member.do("GET", "/v1/me/namespace", nil), http.StatusForbidden)
 	expectStatus(t, "old password", f.appLogin(f.pk, "grace@example.com", "member-password-123"), http.StatusUnauthorized)
 	login := f.appLogin(f.pk, "grace@example.com", "brand-new-password-1")
 	expectStatus(t, "new password", login, http.StatusOK)
 	if login.json()["user"].(map[string]any)["emailVerified"] != true {
 		t.Fatalf("a completed reset proves the inbox: %s", login.body)
 	}
+	fresh := f.browser()
+	fresh.appKey, fresh.bearer = f.pk, login.json()["token"].(string)
+	expectStatus(t, "token issued after the reset", fresh.do("GET", "/v1/me/namespace", nil), http.StatusOK)
+}
+
+// Deleting a member from the console retires their bearer tokens at once.
+func TestIntegrationDeletedMemberTokensAreRevoked(t *testing.T) {
+	f := newEmailFixture(t)
+	member := f.member("leaving@example.com")
+	verify := member.do("GET", "/v1/auth/verify", nil)
+	expectStatus(t, "before deletion", verify, http.StatusOK)
+	uid := verify.json()["claims"].(map[string]any)["uid"].(string)
+
+	expectStatus(t, "owner deletes member", f.ownerApp.do("DELETE", "/v1/builder/apps/"+f.appID+"/users/"+uid, nil), http.StatusNoContent)
+	expectStatus(t, "deleted member's token", member.do("GET", "/v1/auth/verify", nil), http.StatusForbidden)
+	expectStatus(t, "deleted member's data route", member.do("POST", "/v1/me/resources/notes", map[string]any{"slug": "ghost", "title": "Ghost", "visibility": "private"}), http.StatusForbidden)
 }
 
 func TestIntegrationBuilderEmailFlows(t *testing.T) {

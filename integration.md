@@ -47,7 +47,7 @@ curl --request POST "$API_URL/v1/auth/login" \
   --data '{"email":"ada@example.com","password":"a-long-unique-password"}'
 ```
 
-For a separate browser origin, configure the exact origin including port under **Allowed browser origins** in the app console, or use the deployment's `ALLOWED_ORIGINS` default. Sandboxes allow all origins. A blank deployment setting permits all origins but does not enable credentialed cross-origin cookies. If the browser says `Failed to fetch` and its console reports CORS, check the app's origin settings. Keyless preflight can succeed even when the actual request is rejected by the app's policy.
+A new app accepts browser requests from any origin, so it works from localhost, CodePen, or a preview deploy right away; an open app never enables credentialed cross-origin cookies, so callers use bearer tokens. Before launch, list your domains (exact origin including port) under **Allowed browser origins** in the app console, and the app accepts only those. That stops other sites from embedding your sign-up or spending your quotas. If the browser says `Failed to fetch` and its console reports CORS, check the app's origin settings. Keyless preflight can succeed even when the actual request is rejected by the app's policy.
 
 ## Standalone browser script
 
@@ -72,7 +72,7 @@ One tag, no build step. Load the classic script from your deployment, or copy `/
 | `data-api-url` | Defaults to the script's origin. Set it when you host the file on a different CDN. |
 | `data-persist` | `session` or `local` keeps the bearer token in `sessionStorage` or `localStorage` so reloads stay signed in. Omitted, the token lives in memory only. Any script on the page can read stored tokens, so persist only on pages you trust. |
 
-Configure the **page's** origin in the app's allowed origins (or the deployment default). The client sends `credentials: "omit"` and never relies on cross-site cookies. `logout()` only forgets the token locally. A rejected origin returns a readable `403` naming the origin to add. A request that never gets a response rejects with an `MStashError` with `status: 0` and `body.code: "network_error"`.
+Once the app lists **Allowed browser origins**, the page's origin must be one of them (a new app with none accepts any origin). The client sends `credentials: "omit"` and never relies on cross-site cookies. `logout()` only forgets the token locally. A rejected origin returns a readable `403` naming the origin to add. A request that never gets a response rejects with an `MStashError` with `status: 0` and `body.code: "network_error"`.
 
 The earlier method names remain as aliases: `savePersonal` (`me.create`), `updatePersonal` (`me.update`, a full PUT), `getPersonal` (`me.get`), `getShared` (`shared.get`), and `getPublicShared` (`public.get`). Shared writes need an admin session or a trusted backend with the secret key. Additional clients use `new window.MStashClient({ apiUrl, appKey, token, persist })`; a supplied token must be a user bearer token.
 
@@ -97,7 +97,7 @@ curl -f "$API_URL/v1/auth/verify" \
 
 The response contains `active: true` and verified `claims`, including `uid`, `appId`, `emailVerified`, and `expiresAt`. The endpoint rejects tokens belonging to another app. Find the app ID independently by signing in as the builder and matching `publishableKey` in `GET /v1/builder/apps`. Fail closed on any verification error; scope every external database query, update, delete, and vector search to the verified `uid`, never an unverified JWT payload.
 
-A backend-for-frontend can proxy sign-in over HTTPS and keep the bearer token in a Secure, HttpOnly, SameSite cookie; protect state-changing requests against CSRF and apply per-client login limits. If caching verification, never cache past token expiry and consider delayed account-change detection. Signup/login bearer tokens last seven days and are not revoked by browser logout; verification of ordinary member tokens does not check whether the user was deleted. App owners can delete test users and their personal data under **Inspect data** in the console, but their existing bearer tokens remain valid until expiry. Browser cookie sessions have separate access tokens and CSRF-protected `POST /v1/auth/refresh` and `POST /v1/auth/logout` endpoints. Allow for slow cold starts. When testing token tampering, change a middle signature character or the payload: changing the final base64url character might only alter unused padding bits.
+A backend-for-frontend can proxy sign-in over HTTPS and keep the bearer token in a Secure, HttpOnly, SameSite cookie; protect state-changing requests against CSRF and apply per-client login limits. If caching verification, never cache past token expiry and consider delayed account-change detection. Signup/login bearer tokens last seven days and are not revoked by browser logout. Bearer tokens are re-checked against their account: a password reset or deleting the user retires every token issued before it (immediately on the server that handled the change, within 30 seconds on other replicas). App owners can delete test users and their personal data under **Inspect data** in the console. Browser cookie sessions have separate access tokens and CSRF-protected `POST /v1/auth/refresh` and `POST /v1/auth/logout` endpoints. Allow for slow cold starts. When testing token tampering, change a middle signature character or the payload: changing the final base64url character might only alter unused padding bits.
 
 ## Email verification and password reset
 
@@ -122,7 +122,7 @@ await stash.confirmEmailVerification({ token });            // ev_… links
 await stash.confirmPasswordReset({ token, password: next }); // pr_… links
 ```
 
-Tokens are single use, bound to the app and the address they were sent to, and expire after 24 hours (`ev_`) or 1 hour (`pr_`). A reset sets the password, marks the email verified, and ends every refresh session; ordinary member bearer tokens still expire on their own schedule. `user.emailVerified` appears on signup, login, and confirm responses, and `claims.emailVerified` on `GET /v1/auth/verify`.
+Tokens are single use, bound to the app and the address they were sent to, and expire after 24 hours (`ev_`) or 1 hour (`pr_`). A reset sets the password, marks the email verified, ends every refresh session, and retires every bearer token issued before it. `user.emailVerified` appears on signup, login, and confirm responses, and `claims.emailVerified` on `GET /v1/auth/verify`.
 
 ## Personal namespace API
 

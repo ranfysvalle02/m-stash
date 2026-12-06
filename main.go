@@ -104,7 +104,7 @@ func main() {
 		log.Print("Metrics endpoint disabled because METRICS_TOKEN is not configured")
 	}
 	if len(appConfig.AllowedOrigins) == 1 && appConfig.AllowedOrigins[0] == "*" {
-		log.Print("⚠️  ALLOWED_ORIGINS is unset — CORS permits all origins. Set explicit origins before production browser use.")
+		log.Print("ALLOWED_ORIGINS is unset — deployment routes (console, admin, platform API) accept any browser origin, without cookies. Set it to pin them to your domain.")
 	}
 
 	authRateLimiter := newAuthRateLimiter(database, 10, 5*time.Minute)
