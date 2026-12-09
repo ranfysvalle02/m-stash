@@ -26,7 +26,7 @@ mkdir -p .cursor/skills/m-stash && cp SKILL.md .cursor/skills/m-stash/   # Curso
 mkdir -p .claude/skills/m-stash && cp SKILL.md .claude/skills/m-stash/   # Claude Code
 ```
 
-For Codex and other agents, keep `AGENTS.md` from the build kit at the project root. The full machine-readable reference lives at [{{API}}/llms.txt]({{API}}/llms.txt).
+For Codex and other agents, keep `AGENTS.md` from the build kit at the project root. The documentation index at [{{API}}/llms.txt]({{API}}/llms.txt) links to the full API reference.
 
 ## 2. Ask for features, not plumbing
 

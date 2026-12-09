@@ -571,7 +571,7 @@ func vibeStarterReadme(record *vibeShareRecord, baseURL string, claimed bool) st
 	b.WriteString("## Hand it to your coding agent\n\n")
 	b.WriteString("`SKILL.md` is a plug-and-play agent skill pre-filled with this app's key and sections. Drop it in so Cursor, Claude Code, or Codex can build against m-stash with zero setup:\n\n")
 	b.WriteString("```sh\nmkdir -p .cursor/skills/m-stash && cp SKILL.md .cursor/skills/m-stash/   # Cursor\nmkdir -p .claude/skills/m-stash && cp SKILL.md .claude/skills/m-stash/   # Claude Code\n```\n\n")
-	fmt.Fprintf(&b, "`AGENTS.md` has the full set of API rules a coding agent should follow, and the machine-readable reference lives at %s/llms.txt.\n", baseURL)
+	fmt.Fprintf(&b, "`AGENTS.md` has the full set of API rules a coding agent should follow, and the documentation index links to the API reference at %s/llms.txt.\n", baseURL)
 	return b.String()
 }
 
@@ -630,7 +630,7 @@ func vibeStarterAgents(record *vibeShareRecord, baseURL string) string {
 
 	b.WriteString("## A record body\n\n")
 	b.WriteString("```json\n{\n  \"slug\": \"unique-slug\",\n  \"title\": \"Human title\",\n  \"visibility\": \"public\",\n  \"data\": { \"fieldKey\": \"value\" }\n}\n```\n\n")
-	fmt.Fprintf(&b, "Full machine-readable reference: %s/llms.txt\n", baseURL)
+	fmt.Fprintf(&b, "Documentation index and full API reference: %s/llms.txt\n", baseURL)
 	return b.String()
 }
 

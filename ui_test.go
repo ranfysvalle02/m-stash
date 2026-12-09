@@ -5,6 +5,7 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -90,7 +91,8 @@ func TestFrontendRendersRouteSpecificSEOTags(t *testing.T) {
 			want: []string{
 				`<link rel="canonical" href="https://m-stash.com/" />`,
 				`<meta property="og:url" content="https://m-stash.com/" />`,
-				`<link rel="icon" type="image/png" sizes="48x48" href="/favicon-m-stash.png" />`,
+				`<link rel="icon" type="image/png" sizes="192x192" href="/favicon-m-stash.png" />`,
+				`<link rel="describedby" type="text/plain" href="/llms.txt" />`,
 				`application/ld+json`,
 			},
 		},
@@ -207,7 +209,7 @@ func TestSEOImageAssetsAreServedWithDeclaredDimensions(t *testing.T) {
 	for asset, dimensions := range map[string][2]int{
 		"/og-m-stash.png":       {1200, 630},
 		"/m-stash-icon.png":     {512, 512},
-		"/favicon-m-stash.png":  {48, 48},
+		"/favicon-m-stash.png":  {192, 192},
 		"/apple-touch-icon.png": {180, 180},
 	} {
 		response := httptest.NewRecorder()
@@ -215,6 +217,7 @@ func TestSEOImageAssetsAreServedWithDeclaredDimensions(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s status = %d", asset, response.Code)
 		}
+
 		image, err := png.DecodeConfig(response.Body)
 		if err != nil {
 			t.Fatalf("%s: %v", asset, err)
@@ -222,5 +225,35 @@ func TestSEOImageAssetsAreServedWithDeclaredDimensions(t *testing.T) {
 		if image.Width != dimensions[0] || image.Height != dimensions[1] {
 			t.Errorf("%s dimensions = %dx%d, want %dx%d", asset, image.Width, image.Height, dimensions[0], dimensions[1])
 		}
+	}
+}
+
+func TestLLMsIndexAndLinkedLocalResources(t *testing.T) {
+	app := newApplication(Config{AllowedOrigins: []string{"*"}}, nil, nil)
+	handler := app.Handler(nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/llms.txt", nil))
+	if response.Code != http.StatusOK || !strings.HasPrefix(response.Header().Get("Content-Type"), "text/plain") {
+		t.Fatalf("llms.txt status = %d, content type = %q", response.Code, response.Header().Get("Content-Type"))
+	}
+	body := response.Body.String()
+	if !strings.HasPrefix(body, "# m-stash\n\n> ") || !strings.Contains(body, "[Full API reference](/llms-full.txt)") {
+		t.Fatalf("llms.txt is missing its summary or full reference link:\n%s", body)
+	}
+	links := regexp.MustCompile(`(?m)^- \[[^]]+\]\((/[^)]+)\)`).FindAllStringSubmatch(body, -1)
+	if len(links) == 0 {
+		t.Fatal("llms.txt has no local Markdown links")
+	}
+	for _, link := range links {
+		t.Run(link[1], func(t *testing.T) {
+			linked := httptest.NewRecorder()
+			handler.ServeHTTP(linked, httptest.NewRequest(http.MethodGet, link[1], nil))
+			if linked.Code != http.StatusOK {
+				t.Errorf("%s returned %d", link[1], linked.Code)
+			}
+			if link[1] == "/llms-full.txt" && !strings.Contains(linked.Body.String(), "POST /v1/auth/signup") {
+				t.Error("full API reference is missing its endpoint documentation")
+			}
+		})
 	}
 }

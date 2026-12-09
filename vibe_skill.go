@@ -130,7 +130,7 @@ func genericVibeSkill(baseURL string, trySandbox bool) string {
 
 	writeSkillFailures(&b, true)
 
-	fmt.Fprintf(&b, "## Reference\n\nFull machine-readable API reference: %s/llms.txt\n", baseURL)
+	fmt.Fprintf(&b, "## Reference\n\nDocumentation index and full API reference: %s/llms.txt\n", baseURL)
 	return b.String()
 }
 
@@ -201,7 +201,7 @@ func vibeAppSkill(record *vibeShareRecord, baseURL string) string {
 	b.WriteString("- NEVER put a secret key (`sk_...`) or platform token in frontend/source files — those are server-only.\n")
 	b.WriteString("- Ownership and visibility are enforced by the server; don't work around a 401/403 on the client — fix the auth or the visibility instead.\n\n")
 
-	fmt.Fprintf(&b, "Full machine-readable reference: %s/llms.txt\n", baseURL)
+	fmt.Fprintf(&b, "Documentation index and full API reference: %s/llms.txt\n", baseURL)
 	return b.String()
 }
 

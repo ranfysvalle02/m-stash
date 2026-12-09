@@ -1,0 +1,88 @@
+# m-stash
+
+> A small, self-hostable API that gives an app authentication plus per-user and app-wide data on MongoDB, with record ownership enforced server-side. Built for AI-built apps: add sign-up, login, and private per-user data without wiring a database or writing security rules.
+
+Every request identifies its app with the header `X-M-Stash-App: <publishableKey>`. The browser never receives database credentials and never chooses an owner; the server derives ownership from the authenticated session.
+
+## Core concepts
+
+- **Personal data**: owned by the signed-in user. The server scopes every record to its owner.
+- **Shared app data**: owned by the deployment/admin. Writes require an admin session or the app secret key (backend only).
+- **type**: a bucket name, e.g. `config`, `save`, `profile`, `leaderboard`.
+- **visibility** (per record): `private` (owner only), `authenticated` (any signed-in user), or `public` (anyone).
+
+## Endpoints
+
+- `POST /v1/apps` — provision an app (needs the platform token). Returns a publishable key (`pk_...`, safe in the browser) and a one-time secret key (`sk_...`, backend only).
+- `POST /v1/auth/signup` — body `{ email, password, username }`. Passwords are 12–72 UTF-8 bytes. Usernames are 3–32 lowercase ASCII letters, digits, hyphens or underscores, start and end with a letter or digit, have no adjacent separators, and cannot be reserved. Email and username are trimmed and lowercased. A 409 response has `code: "email_taken"`, `"username_taken"`, or `"account_conflict"` when the conflicting field cannot be determined.
+- `POST /v1/auth/login` — body `{ email, password }`. Browser flows also set HttpOnly session cookies.
+- `GET /v1/auth/verify` — send the app key and `Authorization: Bearer <token>` from your backend. A valid token returns `{ "active": true, "claims": { "uid": "...", "appId": "...", "emailVerified": false, "expiresAt": 0, ... } }`; tokens for another app and invalid or expired tokens are rejected. Use the verified `uid` to scope every database query, including vector searches. Never trust a decoded but unverified token. To find an app ID independently, sign in as its builder and list `GET /v1/builder/apps`; match `publishableKey` and read `id`.
+- `POST /v1/auth/refresh` and `POST /v1/auth/logout` — cookie-session refresh and logout, requiring the CSRF cookie/header. Logout does not revoke the bearer token returned by login or signup; those tokens expire after seven days.
+- Email verification and password reset (only when the deployment configures email, `capabilities.email.enabled` in the manifest, and never for sandbox apps; otherwise the request endpoints return `503`): `POST /v1/auth/verify-email/request` body `{ email?, redirectUrl? }` (no email = resend to the signed-in user), `POST /v1/auth/verify-email/confirm` body `{ token }` (`ev_...`, 24h), `POST /v1/auth/password-reset/request` body `{ email, redirectUrl? }`, `POST /v1/auth/password-reset/confirm` body `{ token, password }` (`pr_...`, 1h). Anonymous requests always answer generically (no account enumeration). Links land on the hosted `/verify-email` and `/reset-password` pages unless `redirectUrl` (an allowed origin) is given; your page reads `?token=` and posts it to the matching confirm endpoint. Tokens are single use and bound to the app and address. A reset sets the password, verifies the email, and ends every refresh session. Verification never blocks sign-in and never lets social login adopt a password account; `user.emailVerified` is a signal you may choose to require in your own UI. Confirm on a user click, not on page load.
+- `GET /v1/auth/providers` — list the social-login providers this deployment enabled, e.g. `{ "data": { "providers": ["github","google"] } }`. Empty when no OAuth credentials are set.
+- OAuth2 + PKCE social login (only when a provider is configured): send the browser to `GET /v1/auth/oauth/{provider}/start?app={pk_...}&redirect_uri={yourUrl}` (full-page navigation, not fetch). After consent the user is redirected to `redirect_uri?oauth_code=otc_...` (or `?oauth_error=...`). Exchange the one-time code within 60s with `POST /v1/auth/oauth/exchange` body `{ code }` (include the `X-M-Stash-App` header). It returns `{ token, user, namespace, isNewUser }` and sets the same HttpOnly session cookies as password login. Never put the JWT in a URL; `redirect_uri` must be same-origin or an allowed origin. OAuth client IDs/secrets live only in deployment env vars.
+- `GET /v1/me/identities`, `POST /v1/me/identities/start?provider={provider}`, `DELETE /v1/me/identities/{provider}` — authenticated: list, link (returns `{ data: { authorizeUrl } }` to navigate to), and unlink social providers. Unlinking your only sign-in method is refused.
+- `GET|POST /v1/me/resources/{type}` and `GET|PUT|PATCH|DELETE /v1/me/resources/{type}/{slug}` — personal data. Body `{ slug, title, data, visibility }`.
+- A single record is returned as `{ "data": { "slug": "...", "title": "...", "data": { ... } } }`. `PUT` returns 404 if missing and replaces the record's writable fields including `data`; add `?upsert=1` to create it when missing instead. `PATCH` applies one atomic, `data.*`-scoped change: an `increment`, or an op of `merge`, `unset`, `toggle`, `addToSet`, `pull`, or `push` (push takes `$each` and caps the resulting array). It never widens to another user's data.
+- List endpoints (`GET /v1/me/resources/{type}`, shared, and public) accept `?limit=`/`?cursor=` keyset pagination, `?filter=` (allow-listed operators over `data.*`), `?q=` (text search), `?sort=` (allow-listed fields), `?count=1`, and `?include=`/`?select=` projection. When semantic search is enabled they also accept `?semantic=<text>` for Atlas Vector Search with a mandatory scope pre-filter (never cross-tenant).
+- `GET|POST /v1/shared/resources/{type}` and `/{type}/{slug}` — shared app data; writes require admin or the app secret key.
+- `GET /v1/public/shared/resources/{type}/{slug}` — read one public shared record (no auth).
+- `GET /v1/public/{username}/{type}/{slug}` — read one public personal record (no auth).
+- `GET /v1/public/feed/{type}` — read-only public feed across users: recent `public` records that live in public personal namespaces, each with its author. Keyset-paginated, no auth. A proof point, not a social network — there are no follower graphs or comments.
+- `POST|DELETE /v1/shared/resources/{type}/{slug}/reactions/{kind}` — add or remove your reaction to a record you can see (idempotent; maintains a per-kind counter on the record). Reactions are the only cross-user write.
+- `GET /v1/me/stream` and `GET /v1/shared/stream` — when realtime is enabled, a Server-Sent Events stream of scope-shaped record changes (`created`, `updated`, `removed`, `reaction`), backed by a MongoDB Change Stream. Send the app key and `Authorization: Bearer <token>`; use the client's `watch()` helper (it streams with `fetch`, so the token rides in a header rather than the URL). Returns `503` when disabled.
+- `GET /.well-known/m-stash.json` — machine-readable service manifest (also advertises whether try-it, builder signup, claim, and the vibe lab are enabled).
+- `GET /v1/vibe/recipes` and `POST /v1/vibe` — the Vibe lab: curated recipe specs plus a provisioned live sandbox. Unlocked when `TRY_SANDBOX=on` or `GEMINI_API_KEY` is set; returns `404` when both are off. Body `{ "idea": "..." }` or `{ "recipe": "<id>" }`; `{ "parent": "<shareId>", "idea": "<change>" }` refines an existing vibe into a new sandbox (needs the model; `503` otherwise).
+- `GET /v1/builder/apps/{id}/skill.md` and `GET /v1/builder/apps/{id}/starter.zip` — for any app you own, its tailored agent skill and build kit (runnable UI, zero-dependency `mstash.js` client, `.env.example`, `verify.sh`, agent rules). Vibe apps use their stored spec; others get one inferred from the shapes of their records (never their values).
+- `GET /v1/builder/apps/{id}/export` — download a portable JSONL bundle of your app's namespaces, records, memberships, and reactions (canonical MongoDB Extended JSON, one `{collection,document}` per line). Your data is always yours; there is no lock-in.
+- `GET|PUT|DELETE /v1/builder/apps/{id}/mongo` and `POST /v1/builder/apps/{id}/mongo/migrate` — graduate to your own Atlas cluster: connect a connection string (verified, then encrypted at rest and never echoed back), read its status, or copy your app's data into it. m-stash is the front door; your own cluster is the destination.
+- `POST /v1/try` — start a blank live sandbox (when `TRY_SANDBOX=on`). Returns `{ publishableKey, expiresAt, apiBase, claim: { token } }`. The sandbox is a real, isolated app with tight limits that expires unless claimed.
+- `POST /v1/builder/auth/signup` — self-serve builder account (when `BUILDER_SIGNUP=open`). Body `{ email, password }`. Returns a session; the account is on the free plan. Builders have the same email flows under `/v1/builder/auth/verify-email/{request,confirm}` and `/v1/builder/auth/password-reset/{request,confirm}`.
+- `GET|PUT /v1/builder/apps/{id}/owner` — list or set an owned app's owner login (the in-app admin that writes shared data). Body `{ email, password }`.
+- `POST /v1/builder/apps/claim` — keep a sandbox as a live app. Builder session required. Body `{ publishableKey, claimToken, allowedOrigins?, displayName? }`. The `pk_` is unchanged and all data is kept; a new secret key is returned once. Only the claim token (returned once when the sandbox was created) authorizes this — the public share link never does.
+
+## Sandboxes, plans, and limits
+
+- An app is either a **sandbox** (no owner, expires, tight limits, has a one-time claim token) or **live** (owned, no expiry, plan limits). Claiming flips it in place, so a downloaded zip or pasted cURL keeps working.
+- Free-plan builders are capped: `FREE_TIER_MAX_APPS` apps, and each app is bounded by `FREE_TIER_MAX_USERS`, `FREE_TIER_MAX_RECORDS` (per namespace), and `FREE_TIER_MAX_RECORD_BYTES`. A zero limit means unlimited.
+- Hitting a user limit returns 429; a record count or size limit returns 429/413 with a message naming the plan or sandbox cap.
+- A new app (and every sandbox) accepts browser requests from any origin, never with cookies, so callers use bearer tokens. Once the builder lists **Allowed browser origins** in the console, only those are accepted; include the exact localhost origin and port if you still develop locally. Recommend listing production domains before launch so other sites can't embed the app's sign-up. If the browser reports `Failed to fetch` and the console says CORS, check the origin or call from your backend. A preflight can succeed even when the actual request's origin is rejected.
+- The kit's `verify.sh` creates a new user each run; use a sandbox or dev app and account for user quotas. App owners can remove test users and their personal data under **Inspect data** in the console; that also retires the users' bearer tokens.
+
+## Backend integration
+
+For applications with their own database, proxy authentication over HTTPS and keep the bearer token in a Secure, HttpOnly, SameSite cookie. Protect state-changing requests against CSRF and apply per-client login limits. Verify it with `/v1/auth/verify` before using `claims.uid` as the owner of every query and mutation. Bearer tokens are re-checked against their account: a password reset or deleting the user retires every token issued before it (immediately on the server that handled the change, within 30 seconds on other replicas). If you cache verification yourself, keep the cache short and never past token expiry. Cold starts may take tens of seconds, so allow an appropriate timeout.
+
+When testing token tampering, change a middle signature character or the payload: changing the final base64url character can change only unused padding bits.
+
+## Example
+
+```bash
+# Read a public record — no auth, just the app key header.
+curl "$API_URL/v1/public/shared/resources/config/release" -H "X-M-Stash-App: $APP_KEY"
+
+# Create a private record for the signed-in user.
+curl -X POST "$API_URL/v1/me/resources/save" \
+  -H "X-M-Stash-App: $APP_KEY" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"slug":"current","title":"Save slot","data":{"level":7},"visibility":"private"}'
+```
+
+## Rules for generated code
+
+- Always send `X-M-Stash-App: <publishableKey>` on every request.
+- Never put the secret key (`sk_...`), platform token, or MongoDB credentials in browser code.
+- Never let the browser choose an owner — the server assigns it from the session.
+- Pick `visibility` deliberately: default to `private`; use `public` only for records meant for everyone.
+
+## Docs
+
+- Hosted demo: https://m-stash.com/
+- Client: `/mstash.js` — zero-dependency ES module for browsers and Node 18+, importable from any origin. `createClient({ api, app, token?, persist? })` with `signup`, `login`, `logout`, `subscribe(fn)` (for React `useSyncExternalStore` / Vue `onUnmounted`), `me.*`, `shared.*`, `public.*`, atomic `increment`, and the extended writes `merge`/`unset`/`toggle`/`addToSet`/`pull`/`push`. List helpers forward `limit`/`cursor`/`filter`/`q`/`sort`/`count`/`include`/`select`/`semantic`. `me` and `shared` records expose `.watch({ onCreated, onUpdated, onRemoved })` (Server-Sent Events); `shared` records add `.react(kind)`/`.unreact(kind)`; `public.feed(type)` reads the cross-user feed. TypeScript declarations: `/mstash.d.ts` (save in `src/` for `window.mStash` or next to `mstash.js`; `get<T>`, `create<T>`, and friends type your record `data`).
+- No-build browser embed: `<script src="/mstash-embed.js" data-app-key="pk_…"></script>` exposes the same client as `window.mStash` (works in plain HTML as well as React, Vue, and TypeScript webapps). Optional `data-api-url` (defaults to the script origin) and `data-persist="session"|"local"` (stay signed in across reloads). Network/CORS failures reject with `MStashError` `status: 0`; a disallowed origin gets a readable 403 naming it.
+- Tutorials: `/tutorials` (human) and `/v1/tutorials/{slug}.md` (raw Markdown, stamped with this deployment's origin). Index at `/v1/tutorials`.
+- Public stats: `GET /v1/stats` — aggregate counts (stashers, live apps, records, recent vibes) when enabled.
+- Agent skill (plug-and-play `SKILL.md` for Cursor, Claude Code, and other coding agents, stamped with this deployment's origin): `/skill.md`
+- Quick build guide: https://github.com/ranfysvalle02/m-stash/blob/main/quick.md
+- Full integration reference: https://github.com/ranfysvalle02/m-stash/blob/main/integration.md
+- Deploy guide: https://github.com/ranfysvalle02/m-stash/blob/main/quickstart.md
