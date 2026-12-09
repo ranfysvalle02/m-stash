@@ -191,7 +191,7 @@ Optional and off until you configure a transport. Set `EMAIL_FROM` and `PUBLIC_B
 | `MONGO_URI` | Yes | Replica-set or sharded MongoDB URI. |
 | `MONGO_DB` | Yes | Database name. |
 | `JWT_SECRET` | Yes | At least 32 characters; signs access and session tokens. |
-| `PUBLIC_BASE_URL` | No | Canonical public origin, such as `https://m-stash.example`. Used for OAuth callbacks, shared links, canonical/Open Graph URLs, `robots.txt`, and `sitemap.xml`; UI pages requested on any other host (such as `*.onrender.com` or `www.`) 301-redirect to it, while API routes are never redirected. Register `{PUBLIC_BASE_URL}/v1/auth/oauth/github/callback` and `…/google/callback` with each provider. |
+| `PUBLIC_BASE_URL` | No | Canonical public origin, such as `https://m-stash.example`. Used for OAuth callbacks, shared links, canonical/Open Graph URLs, `robots.txt`, and `sitemap.xml`; the homepage at `/` is canonical for the `/discover` alias. UI pages requested on any other host (such as `*.onrender.com` or `www.`) 301-redirect to it, while API routes are never redirected. Register `{PUBLIC_BASE_URL}/v1/auth/oauth/github/callback` and `…/google/callback` with each provider. |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | No | Enables GitHub sign-in. Set both or neither; a half-set pair fails boot. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | No | Enables Google sign-in. Set both or neither; a half-set pair fails boot. |
 | `EMAIL_FROM` | With a transport | Sender for verification and reset mail, such as `m-stash <noreply@example.com>`. Required when `RESEND_API_KEY` or `SMTP_HOST` is set, as is `PUBLIC_BASE_URL` (emailed links are never built from the request host). |

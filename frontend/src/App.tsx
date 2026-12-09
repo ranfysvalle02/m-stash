@@ -259,7 +259,7 @@ function App() {
       <RouteTitle />
       <SessionContext.Provider value={browserSession.session}>
         <Routes>
-          <Route path="/" element={<Navigate replace to="/discover" />} />
+          <Route path="/" element={<NamespaceLookupPage />} />
           <Route path="/discover" element={<NamespaceLookupPage />} />
           <Route path="/guide" element={<GuidePage />} />
           <Route path="/tutorials" element={<TutorialsPage />} />
@@ -485,7 +485,7 @@ function AuthenticationPage({
 
   return (
     <main className="auth-page">
-      <Link className="wordmark" to="/discover">
+      <Link className="wordmark" to="/">
         <Wordmark />
       </Link>
       <section className="auth-panel" aria-labelledby="auth-title">
@@ -661,7 +661,7 @@ function RecoveryShell({
 }) {
   return (
     <main className="auth-page">
-      <Link className="wordmark" to="/discover">
+      <Link className="wordmark" to="/">
         <Wordmark />
       </Link>
       <section className="auth-panel" aria-labelledby={titleId}>
@@ -6564,11 +6564,11 @@ function PublicLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="public-shell">
       <header className="public-header">
-        <Link className="wordmark" to="/discover">
+        <Link className="wordmark" to="/">
           <Wordmark />
         </Link>
         <nav>
-          <Link className="nav-accent" to="/discover#try-live">
+          <Link className="nav-accent" to="/#try-live">
             Try it live
           </Link>
           <Link to="/vibe">Vibe</Link>
@@ -6588,7 +6588,7 @@ function PublicLayout({ children }: { children: React.ReactNode }) {
       </header>
       {children}
       <footer className="public-footer">
-        <Link className="wordmark" to="/discover">
+        <Link className="wordmark" to="/">
           <Wordmark />
         </Link>
         <nav aria-label="Help and policies">

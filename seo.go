@@ -78,7 +78,7 @@ var staticPageMeta = map[string]pageMeta{
 }
 
 // sitemapStaticPaths lists the indexable top-level pages in priority order.
-var sitemapStaticPaths = []string{"/discover", "/guide", "/tutorials", "/vibe", "/public", "/faq", "/privacy"}
+var sitemapStaticPaths = []string{"/", "/guide", "/tutorials", "/vibe", "/public", "/faq", "/privacy"}
 
 // redirectToCanonicalHost permanently redirects browser pages served on a
 // secondary host (for example the platform's default *.onrender.com domain or
@@ -118,9 +118,9 @@ func isLoopbackHost(hostport string) bool {
 // route. Public records are looked up so link previews show their real title.
 func (app *application) pageMetaFor(ctx context.Context, requestPath string) pageMeta {
 	cleanPath := path.Clean("/" + requestPath)
-	if cleanPath == "/" {
+	if cleanPath == "/" || cleanPath == "/discover" {
 		meta := staticPageMeta["/discover"]
-		meta.Path = "/discover"
+		meta.Path = "/"
 		return meta
 	}
 	if meta, ok := staticPageMeta[cleanPath]; ok {
@@ -367,7 +367,7 @@ func renderSEOHead(baseURL, requestPath string, meta pageMeta) string {
 		canonicalPath = path.Clean("/" + requestPath)
 	}
 	canonicalURL := baseURL + canonicalPath
-	imageURL := baseURL + "/og.png"
+	imageURL := baseURL + "/og-m-stash.png"
 	ogType := meta.Type
 	if ogType == "" {
 		ogType = "website"
@@ -405,7 +405,7 @@ func renderSEOHead(baseURL, requestPath string, meta pageMeta) string {
 	line(`<meta name="twitter:description" content="` + description + `" />`)
 	line(`<meta name="twitter:image" content="` + html.EscapeString(imageURL) + `" />`)
 	line(`<meta name="twitter:image:alt" content="` + seoImageAlt + `" />`)
-	if canonicalPath == "/discover" {
+	if canonicalPath == "/" {
 		line(`<script type="application/ld+json">` + siteStructuredData(baseURL) + `</script>`)
 	}
 	builder.WriteString("    " + string(seoBlockEnd))
@@ -420,19 +420,26 @@ func siteStructuredData(baseURL string) string {
 				"@type":       "WebSite",
 				"@id":         baseURL + "/#website",
 				"name":        seoSiteName,
-				"url":         baseURL + "/discover",
+				"url":         baseURL + "/",
 				"description": seoDefaultDescription,
 			},
 			{
 				"@type":               "SoftwareApplication",
 				"name":                seoSiteName,
-				"url":                 baseURL + "/discover",
-				"image":               baseURL + "/og.png",
+				"url":                 baseURL + "/",
+				"image":               baseURL + "/og-m-stash.png",
 				"description":         seoDefaultDescription,
 				"applicationCategory": "DeveloperApplication",
 				"operatingSystem":     "Any",
 				"offers":              map[string]any{"@type": "Offer", "price": "0", "priceCurrency": "USD"},
 				"sameAs":              []string{"https://github.com/ranfysvalle02/m-stash"},
+			},
+			{
+				"@type":  "Organization",
+				"name":   seoSiteName,
+				"url":    baseURL + "/",
+				"logo":   baseURL + "/m-stash-icon.png",
+				"sameAs": []string{"https://github.com/ranfysvalle02/m-stash"},
 			},
 		},
 	}

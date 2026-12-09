@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -85,14 +87,24 @@ func TestFrontendRendersRouteSpecificSEOTags(t *testing.T) {
 	}{
 		{
 			path: "/",
-			want: []string{`<link rel="canonical" href="https://m-stash.com/discover" />`, `application/ld+json`},
+			want: []string{
+				`<link rel="canonical" href="https://m-stash.com/" />`,
+				`<meta property="og:url" content="https://m-stash.com/" />`,
+				`<link rel="icon" type="image/png" sizes="48x48" href="/favicon-m-stash.png" />`,
+				`application/ld+json`,
+			},
+		},
+		{
+			path: "/discover",
+			want: []string{`<link rel="canonical" href="https://m-stash.com/" />`, `application/ld+json`},
 		},
 		{
 			path: "/guide",
 			want: []string{
 				"<title>Build guide: ship the app, skip the backend setup — m-stash</title>",
 				`<meta property="og:url" content="https://m-stash.com/guide" />`,
-				`<meta property="og:image" content="https://m-stash.com/og.png" />`,
+				`<meta property="og:image" content="https://m-stash.com/og-m-stash.png" />`,
+				`<meta name="twitter:image" content="https://m-stash.com/og-m-stash.png" />`,
 			},
 			notWant: []string{"noindex", "application/ld+json"},
 		},
@@ -143,7 +155,7 @@ func TestRobotsAndSitemapUseRequestOriginWithoutPublicBaseURL(t *testing.T) {
 	app := newApplication(Config{AllowedOrigins: []string{"*"}}, nil, nil)
 	for path, want := range map[string]string{
 		"/robots.txt":  "Sitemap: http://self-hosted.example/sitemap.xml",
-		"/sitemap.xml": "<loc>http://self-hosted.example/discover</loc>",
+		"/sitemap.xml": "<loc>http://self-hosted.example/</loc>",
 	} {
 		request := httptest.NewRequest(http.MethodGet, path, nil)
 		request.Host = "self-hosted.example"
@@ -151,6 +163,64 @@ func TestRobotsAndSitemapUseRequestOriginWithoutPublicBaseURL(t *testing.T) {
 		app.Handler(nil).ServeHTTP(response, request)
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), want) {
 			t.Fatalf("%s status = %d body = %s, want %q", path, response.Code, response.Body.String(), want)
+		}
+		if path == "/sitemap.xml" && strings.Contains(response.Body.String(), "<loc>http://self-hosted.example/discover</loc>") {
+			t.Fatal("sitemap lists the duplicate homepage")
+		}
+	}
+}
+
+func TestHomepageStructuredDataUsesCanonicalOriginAndLogo(t *testing.T) {
+	var data struct {
+		Graph []struct {
+			Type  string `json:"@type"`
+			URL   string `json:"url"`
+			Image string `json:"image"`
+			Logo  string `json:"logo"`
+		} `json:"@graph"`
+	}
+	if err := json.Unmarshal([]byte(siteStructuredData("https://example.com")), &data); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, entry := range data.Graph {
+		seen[entry.Type] = true
+		if entry.URL != "https://example.com/" {
+			t.Errorf("%s URL = %q", entry.Type, entry.URL)
+		}
+		if entry.Type == "SoftwareApplication" && entry.Image != "https://example.com/og-m-stash.png" {
+			t.Errorf("application image = %q", entry.Image)
+		}
+		if entry.Type == "Organization" && entry.Logo != "https://example.com/m-stash-icon.png" {
+			t.Errorf("organization logo = %q", entry.Logo)
+		}
+	}
+	for _, kind := range []string{"WebSite", "SoftwareApplication", "Organization"} {
+		if !seen[kind] {
+			t.Errorf("missing %s structured data", kind)
+		}
+	}
+}
+
+func TestSEOImageAssetsAreServedWithDeclaredDimensions(t *testing.T) {
+	app := newApplication(Config{AllowedOrigins: []string{"*"}}, nil, nil)
+	for asset, dimensions := range map[string][2]int{
+		"/og-m-stash.png":       {1200, 630},
+		"/m-stash-icon.png":     {512, 512},
+		"/favicon-m-stash.png":  {48, 48},
+		"/apple-touch-icon.png": {180, 180},
+	} {
+		response := httptest.NewRecorder()
+		app.Handler(nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, asset, nil))
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s status = %d", asset, response.Code)
+		}
+		image, err := png.DecodeConfig(response.Body)
+		if err != nil {
+			t.Fatalf("%s: %v", asset, err)
+		}
+		if image.Width != dimensions[0] || image.Height != dimensions[1] {
+			t.Errorf("%s dimensions = %dx%d, want %dx%d", asset, image.Width, image.Height, dimensions[0], dimensions[1])
 		}
 	}
 }
