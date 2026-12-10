@@ -22,7 +22,7 @@ const (
 	seoSiteName           = "m-stash"
 	seoDefaultTitle       = "m-stash — Auth and user data for AI-built apps"
 	seoDefaultDescription = "Give AI-built apps sign-up, login, and server-enforced per-user data without wiring a database or writing security rules. Self-hostable, MongoDB-backed API."
-	seoImageAlt           = "m-stash — auth and per-user data for AI-built apps"
+	seoImageAlt           = "m-stash logo"
 	seoLookupTimeout      = 1500 * time.Millisecond
 	seoSitemapLimit       = 500
 	seoDescriptionLimit   = 200
@@ -367,7 +367,7 @@ func renderSEOHead(baseURL, requestPath string, meta pageMeta) string {
 		canonicalPath = path.Clean("/" + requestPath)
 	}
 	canonicalURL := baseURL + canonicalPath
-	imageURL := baseURL + "/og-m-stash.png"
+	imageURL := baseURL + "/og-m-stash-centered.png"
 	ogType := meta.Type
 	if ogType == "" {
 		ogType = "website"
@@ -424,10 +424,15 @@ func siteStructuredData(baseURL string) string {
 				"description": seoDefaultDescription,
 			},
 			{
+				"@type":              "WebPage",
+				"url":                baseURL + "/",
+				"primaryImageOfPage": baseURL + "/m-stash-icon.png",
+			},
+			{
 				"@type":               "SoftwareApplication",
 				"name":                seoSiteName,
 				"url":                 baseURL + "/",
-				"image":               baseURL + "/og-m-stash.png",
+				"image":               baseURL + "/m-stash-icon.png",
 				"description":         seoDefaultDescription,
 				"applicationCategory": "DeveloperApplication",
 				"operatingSystem":     "Any",

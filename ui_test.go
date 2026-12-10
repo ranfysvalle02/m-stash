@@ -105,8 +105,8 @@ func TestFrontendRendersRouteSpecificSEOTags(t *testing.T) {
 			want: []string{
 				"<title>Build guide: ship the app, skip the backend setup — m-stash</title>",
 				`<meta property="og:url" content="https://m-stash.com/guide" />`,
-				`<meta property="og:image" content="https://m-stash.com/og-m-stash.png" />`,
-				`<meta name="twitter:image" content="https://m-stash.com/og-m-stash.png" />`,
+				`<meta property="og:image" content="https://m-stash.com/og-m-stash-centered.png" />`,
+				`<meta name="twitter:image" content="https://m-stash.com/og-m-stash-centered.png" />`,
 			},
 			notWant: []string{"noindex", "application/ld+json"},
 		},
@@ -175,10 +175,11 @@ func TestRobotsAndSitemapUseRequestOriginWithoutPublicBaseURL(t *testing.T) {
 func TestHomepageStructuredDataUsesCanonicalOriginAndLogo(t *testing.T) {
 	var data struct {
 		Graph []struct {
-			Type  string `json:"@type"`
-			URL   string `json:"url"`
-			Image string `json:"image"`
-			Logo  string `json:"logo"`
+			Type         string `json:"@type"`
+			URL          string `json:"url"`
+			Image        string `json:"image"`
+			Logo         string `json:"logo"`
+			PrimaryImage string `json:"primaryImageOfPage"`
 		} `json:"@graph"`
 	}
 	if err := json.Unmarshal([]byte(siteStructuredData("https://example.com")), &data); err != nil {
@@ -190,14 +191,17 @@ func TestHomepageStructuredDataUsesCanonicalOriginAndLogo(t *testing.T) {
 		if entry.URL != "https://example.com/" {
 			t.Errorf("%s URL = %q", entry.Type, entry.URL)
 		}
-		if entry.Type == "SoftwareApplication" && entry.Image != "https://example.com/og-m-stash.png" {
+		if entry.Type == "SoftwareApplication" && entry.Image != "https://example.com/m-stash-icon.png" {
 			t.Errorf("application image = %q", entry.Image)
+		}
+		if entry.Type == "WebPage" && entry.PrimaryImage != "https://example.com/m-stash-icon.png" {
+			t.Errorf("primary image = %q", entry.PrimaryImage)
 		}
 		if entry.Type == "Organization" && entry.Logo != "https://example.com/m-stash-icon.png" {
 			t.Errorf("organization logo = %q", entry.Logo)
 		}
 	}
-	for _, kind := range []string{"WebSite", "SoftwareApplication", "Organization"} {
+	for _, kind := range []string{"WebSite", "WebPage", "SoftwareApplication", "Organization"} {
 		if !seen[kind] {
 			t.Errorf("missing %s structured data", kind)
 		}
@@ -207,10 +211,11 @@ func TestHomepageStructuredDataUsesCanonicalOriginAndLogo(t *testing.T) {
 func TestSEOImageAssetsAreServedWithDeclaredDimensions(t *testing.T) {
 	app := newApplication(Config{AllowedOrigins: []string{"*"}}, nil, nil)
 	for asset, dimensions := range map[string][2]int{
-		"/og-m-stash.png":       {1200, 630},
-		"/m-stash-icon.png":     {512, 512},
-		"/favicon-m-stash.png":  {192, 192},
-		"/apple-touch-icon.png": {180, 180},
+		"/og-m-stash.png":          {1200, 630},
+		"/og-m-stash-centered.png": {1200, 630},
+		"/m-stash-icon.png":        {512, 512},
+		"/favicon-m-stash.png":     {192, 192},
+		"/apple-touch-icon.png":    {180, 180},
 	} {
 		response := httptest.NewRecorder()
 		app.Handler(nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, asset, nil))
@@ -225,6 +230,52 @@ func TestSEOImageAssetsAreServedWithDeclaredDimensions(t *testing.T) {
 		if image.Width != dimensions[0] || image.Height != dimensions[1] {
 			t.Errorf("%s dimensions = %dx%d, want %dx%d", asset, image.Width, image.Height, dimensions[0], dimensions[1])
 		}
+	}
+}
+
+func TestSearchImagesAreCropSafe(t *testing.T) {
+	app := newApplication(Config{AllowedOrigins: []string{"*"}}, nil, nil)
+	handler := app.Handler(nil)
+	for _, test := range []struct {
+		path string
+		want string
+	}{
+		{"/m-stash-logo.png", "noindex"},
+		{"/m-stash-icon.png", ""},
+		{"/og-m-stash-centered.png", ""},
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(method, test.path, nil))
+			if response.Code != http.StatusOK || response.Header().Get("X-Robots-Tag") != test.want {
+				t.Errorf("%s %s: status = %d, X-Robots-Tag = %q", method, test.path, response.Code, response.Header().Get("X-Robots-Tag"))
+			}
+		}
+	}
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/og-m-stash-centered.png", nil))
+	image, err := png.Decode(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bounds := image.Bounds()
+	background := image.At(bounds.Min.X, bounds.Min.Y)
+	cropLeft := (bounds.Dx() - bounds.Dy()) / 2
+	cropRight := cropLeft + bounds.Dy()
+	colored := 0
+	for y := 0; y < bounds.Dy(); y++ {
+		for x := 0; x < bounds.Dx(); x++ {
+			if image.At(x, y) != background {
+				if x < cropLeft || x >= cropRight {
+					t.Fatal("preview artwork extends outside the centered square crop")
+				}
+				colored++
+			}
+		}
+	}
+	if colored < 1000 {
+		t.Fatal("preview artwork is missing from the centered square crop")
 	}
 }
 

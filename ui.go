@@ -76,6 +76,10 @@ func serveEmbeddedFrontendFile(w http.ResponseWriter, r *http.Request, filePath 
 		return false
 	}
 
+	if filePath == "m-stash-logo.png" {
+		// The wide navigation wordmark crops badly in square search-result thumbnails.
+		w.Header().Set("X-Robots-Tag", "noindex")
+	}
 	if strings.HasPrefix(filePath, "assets/") {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
